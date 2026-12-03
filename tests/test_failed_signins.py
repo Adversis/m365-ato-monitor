@@ -74,7 +74,8 @@ def test_account_count_is_distinct_users():
 def test_a_failed_run_does_not_count_twice():
     from function_app import _run_login_check
     events, cache = FakeTable(), FakeTable()
-    rec = dict(_failed("victim@contoso.com", NOW - timedelta(minutes=5)), Id="r1", ClientIP="89.160.20.112")
+    now = datetime.now(timezone.utc)                   # _run_login_check uses the real clock
+    rec = dict(_failed("victim@contoso.com", now - timedelta(minutes=5)), Id="r1", ClientIP="89.160.20.112")
     answers = {"89.160.20.112": {"proxy": "no", "type": "Residential", "risk": 0, "asn": "AS64501"}}
     with patch("function_app.check_ips_batch", return_value=answers), \
             patch("function_app._handle_country_anomalies", side_effect=RuntimeError("storage down")):
@@ -98,8 +99,9 @@ def test_old_days_are_not_counted_or_shown():
 def test_login_check_records_flagged_and_clean_failures():
     from function_app import _run_login_check
     events, cache = FakeTable(), FakeTable()
-    recs = [dict(_failed("victim@contoso.com", NOW - timedelta(minutes=5)), Id="r1", ClientIP="81.2.69.160"),
-            dict(_failed("victim@contoso.com", NOW - timedelta(minutes=4)), Id="r2", ClientIP="89.160.20.112")]
+    now = datetime.now(timezone.utc)                   # _run_login_check uses the real clock
+    recs = [dict(_failed("victim@contoso.com", now - timedelta(minutes=5)), Id="r1", ClientIP="81.2.69.160"),
+            dict(_failed("victim@contoso.com", now - timedelta(minutes=4)), Id="r2", ClientIP="89.160.20.112")]
     answers = {"81.2.69.160": {"proxy": "no", "type": "Hosting", "risk": 33, "asn": "AS64500"},
                "89.160.20.112": {"proxy": "no", "type": "Residential", "risk": 0, "asn": "AS64501"}}
     with patch("function_app.check_ips_batch", return_value=answers), \
