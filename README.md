@@ -29,19 +29,53 @@ An Azure Function reads the unified audit log with a managed identity. It checks
 
 - A Microsoft 365 commercial tenant with [unified audit logging](docs/GETTING_STARTED.md#unified-audit-logging) on.
 - An Azure subscription in the same tenant and a region with Flex Consumption.
-- A licensed or shared alert mailbox in the tenant.
-- PowerShell 7.2 or later and Azure CLI 2.60 or later. You can use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode.
-- An account with the [required Azure and Entra roles](docs/GETTING_STARTED.md#roles-for-the-person-who-installs).
+- An alert mailbox in the tenant: a licensed mailbox or a shared mailbox (free). It is not the account that installs. See [Alert mailbox](#alert-mailbox).
+- PowerShell 7.2 or later. Windows PowerShell 5.1, which comes with Windows, is not sufficient.
+- Azure CLI 2.60 or later. If it is missing or too old, the installer asks to install or upgrade it.
+- As an alternative to both tools, use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode.
+- An account with the [required Azure and Entra roles](docs/GETTING_STARTED.md#roles-for-the-person-who-installs). This account installs. It needs no mailbox.
+
+### Alert mailbox
+
+Two accounts have a part in the install. They can be the same account, but often they are not.
+
+- **The account that installs.** Your admin account. It needs the roles. It needs no mailbox and no license.
+- **The alert mailbox** (`-AdminEmail`). The monitor sends every alert email as this mailbox, to this mailbox. It needs a mailbox. It needs no roles.
+
+An admin account often has no license, and then it has no mailbox. Do not use such an account as the alert mailbox. The installer checks the alert mailbox before it makes a change.
+
+A shared mailbox for the security team is a good alert mailbox. It is free and needs no license. A group cannot be the alert mailbox. To make a shared mailbox:
+
+1. Open the [Microsoft 365 admin center](https://admin.microsoft.com). Go to **Teams & groups** > **Shared mailboxes**. Select **Add a shared mailbox**.
+2. Enter a name, for example `Security Alerts`. The name gives the email address. To use another address, change it, for example to `security@contoso.com`. Select **Save changes**.
+3. Select **Add members to this mailbox**. If you cannot add members yet, wait some minutes. Add the people who read the alerts. The mailbox shows in their Outlook after they restart Outlook.
+4. Use the address as `-AdminEmail`.
+
+Details: [Create a shared mailbox](https://learn.microsoft.com/microsoft-365/admin/email/create-a-shared-mailbox) (Microsoft).
 
 ## Install
 
-From PowerShell 7, run the following commands. Replace the example mailbox and region with your own values.
+1. Install PowerShell 7. On Windows:
 
-```powershell
-git clone https://github.com/Adversis/m365-ato-monitor.git
-cd m365-ato-monitor
-./install.ps1 -AdminEmail security@contoso.com -Location eastus
-```
+   ```powershell
+   winget install --id Microsoft.PowerShell --source winget
+   ```
+
+   Then open a new **PowerShell 7** window (`pwsh`). PowerShell 7 does not replace Windows PowerShell 5.1, and the installer does not run in Windows PowerShell 5.1. For macOS, Linux, and an upgrade of an older PowerShell 7, see [Tools](docs/GETTING_STARTED.md#tools).
+
+2. In PowerShell 7, run the following commands. Replace the example mailbox and region with your own values.
+
+   ```powershell
+   git clone https://github.com/Adversis/m365-ato-monitor.git
+   cd m365-ato-monitor
+   ./install.ps1 -AdminEmail security@contoso.com -Location eastus
+   ```
+
+   If the Azure CLI is missing, the installer asks to install it (winget on Windows, Homebrew on macOS). If it is older than 2.60, the installer asks to upgrade it.
+
+   To install with the defaults and no questions, use `./install.ps1 -AdminEmail security@contoso.com -Yes`. With `-Yes`, the installer does not wait for you to check the plan. It gives the app `Mail.Send` for every mailbox and the response permissions. Read [Quick install](docs/GETTING_STARTED.md#quick-install) before you use it.
+
+On a first install, the installer asks how the monitor can send email. The default is as every mailbox in the tenant (Graph `Mail.Send`). The default needs no Exchange Online module and no other sign-in. The other choice is as the alert mailbox only. It needs the ExchangeOnlineManagement module, one more sign-in to Exchange Online with a device code, and the Exchange Administrator or Global Administrator role.
 
 Check the tenant, mailbox, and permissions in the plan before you continue. Use `-DryRun` to preview the changes. Follow [Getting Started](docs/GETTING_STARTED.md) for each step and for troubleshooting.
 

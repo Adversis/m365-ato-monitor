@@ -14,7 +14,7 @@ Procedures for common tasks. Each section is independent.
 | Run the onboarding scan again | Management UI > Overview > Tools ([Run the onboarding scan](#run-the-onboarding-scan)) |
 | Management UI admins | Management UI > Settings > Management UI access, the Entra admin center, or `./install.ps1 -UiAdmins` ([Give other people access](#give-other-people-access-to-the-management-ui)) |
 | Graph permissions for the response actions | `./install.ps1 -ResponsePermissions yes` or `no` |
-| Mail.Send for the alert mailbox only (the default) | `./install.ps1 -MailSendScope mailbox` ([Limit Mail.Send](#limit-mailsend-to-the-alert-mailbox)) |
+| Mail.Send for the alert mailbox only | `./install.ps1 -MailSendScope mailbox` ([Limit Mail.Send](#limit-mailsend-to-the-alert-mailbox)) |
 | A new version of the code | `./install.ps1 -Update` ([Update the monitor](#update-the-monitor)) |
 | Repair the Azure resources or the app registrations | `./install.ps1` (run it again) |
 | Remove the monitor | `./install.ps1 -Uninstall` ([Remove the monitor](#remove-the-monitor)) |
@@ -544,7 +544,7 @@ Microsoft lists this setting as not yet generally available, with no fixed date.
 
 The monitor sends every email as the alert mailbox (`ADMIN_EMAIL`). With the Microsoft Graph application permission `Mail.Send`, the app can send as any mailbox in the tenant. Code that runs in the Function App can then send mail as your CEO. Exchange Online RBAC for Applications limits it to the alert mailbox. (RBAC for Applications replaces application access policies.)
 
-`install.ps1` does this by default (`-MailSendScope mailbox`):
+A default install gives the app Graph `Mail.Send` (`-MailSendScope tenant`), because the limit needs an Exchange Online sign-in. With `-MailSendScope mailbox`, on a new or an existing installation, `install.ps1` does this:
 
 1. It makes the mail-enabled security group `<name>-senders` (default `m365-ato-monitor-senders`) in Exchange Online, hidden from the address list. The alert mailbox is the only member.
 2. It adds the monitor app to Exchange Online and makes the management scope `<name>-senders scope`: the direct members of that group.
@@ -578,7 +578,7 @@ After `-Uninstall`, also remove the app from Exchange Online: `Remove-ServicePri
 The alert mailbox sends and receives every email. To add recipients and keep the sender, see [Send alerts to more addresses](#send-alerts-to-more-addresses-or-a-ticket-system).
 
 1. The new address must be a licensed or shared mailbox in the tenant.
-2. If Mail.Send is limited to the alert mailbox (the default), add the new mailbox to the group `<name>-senders`. Overview > Access shows the group. Microsoft 365 admin center > **Teams & groups** > **Active teams & groups** > the group > **Members**. Or Exchange admin center > **Recipients** > **Groups**. Wait 30 minutes to 2 hours: Exchange applies the change in that time.
+2. If the app can send only as the alert mailbox (`-MailSendScope mailbox`), add the new mailbox to the group `<name>-senders`. Overview > Access shows the group. Microsoft 365 admin center > **Teams & groups** > **Active teams & groups** > the group > **Members**. Or Exchange admin center > **Recipients** > **Groups**. Wait 30 minutes to 2 hours: Exchange applies the change in that time.
 3. Management UI > Settings > Email > **Alert mailbox**. Enter the new address.
 4. Select **Save changes**, then confirm.
 

@@ -5,7 +5,9 @@
 
 .DESCRIPTION
     One script for Windows, macOS, Linux, and Azure Cloud Shell. It needs
-    PowerShell 7.2 or later and the Azure CLI. Nothing else.
+    PowerShell 7.2 or later and the Azure CLI 2.60 or later. If the Azure CLI
+    is missing, the script asks to install it (winget on Windows, Homebrew on
+    macOS). If it is too old, the script asks to upgrade it (az upgrade).
 
     Install (and update; run it again at any time):
       - Resource group, storage account (no shared keys), user-assigned
@@ -25,8 +27,8 @@
     The person who runs it needs: Owner (or Contributor and User Access
     Administrator) on the subscription, and Global Administrator or
     Privileged Role Administrator in Entra ID (for admin consent). With
-    -MailSendScope mailbox (the default), also Exchange Administrator, unless
-    Global Administrator.
+    -MailSendScope mailbox, also Exchange Administrator, unless Global
+    Administrator.
 
 .PARAMETER AdminEmail
     The alert mailbox. A licensed or shared mailbox in the tenant of the
@@ -56,16 +58,18 @@
     the management UI. no: email only. ask (default): ask.
 
 .PARAMETER MailSendScope
-    mailbox (default): the app can send only as the alert mailbox. The script
-    creates the mail-enabled security group <Name>-senders in Exchange Online,
-    with the alert mailbox as its only member, and gives the app Mail.Send for
-    the members of that group (Exchange RBAC for Applications). It installs the
+    tenant (default): Graph Mail.Send for every mailbox. The app can send as
+    any mailbox of the tenant. There is no other sign-in. mailbox: the app can
+    send only as the alert mailbox. The script creates the mail-enabled
+    security group <Name>-senders in Exchange Online, with the alert mailbox
+    as its only member, and gives the app Mail.Send for the members of that
+    group (Exchange RBAC for Applications). It installs the
     ExchangeOnlineManagement module if it is missing. For the Exchange Online
-    sign-in, it shows a URL and a code: open the URL in any browser (also on
-    another computer) and enter the code. To use another alert mailbox later, add it
-    to the group, then change it in the management UI. tenant: Graph Mail.Send
-    for every mailbox. A rerun keeps the current scope unless you give this
-    parameter.
+    sign-in, it shows a URL and a code (a device code): open the URL in any
+    browser (also on another computer) and enter the code. To use another
+    alert mailbox later, add it to the group, then change it in the management
+    UI. A first install asks which one to use, unless you give this parameter
+    or -Yes. A rerun keeps the current scope unless you give this parameter.
 
 .PARAMETER UiAdmins
     More users who get the Monitor.Admin role. You get it automatically.
@@ -109,9 +113,14 @@
 
 .PARAMETER DryRun
     Show each change. Make no change. Reads still need an Azure CLI login.
+    The script does not install or upgrade the Azure CLI in a dry run.
 
 .PARAMETER Yes
-    Do not ask questions. Use the parameters and the defaults.
+    Do not ask questions. Use the parameters and the defaults: the region
+    eastus, Mail.Send for every mailbox (-MailSendScope tenant), and the
+    response permissions (they stay off until you turn them on). If the Azure
+    CLI is missing or too old, install or upgrade it with no question. The
+    script does not wait for the first monitor run: run -Verify later.
 
 .PARAMETER Help
     Show a short summary of the commands and options (also --help).
@@ -134,7 +143,7 @@ param(
     [string]$SubscriptionId = '',
     [string]$Tenant = '',
     [Parameter(ParameterSetName = 'Install')][ValidateSet('ask', 'yes', 'no')][string]$ResponsePermissions = 'ask',
-    [Parameter(ParameterSetName = 'Install')][ArgumentCompleter({ param($c, $p, $word) 'mailbox', 'tenant' | Where-Object { $_ -like "$word*" } })][string]$MailSendScope = 'mailbox',
+    [Parameter(ParameterSetName = 'Install')][ArgumentCompleter({ param($c, $p, $word) 'mailbox', 'tenant' | Where-Object { $_ -like "$word*" } })][string]$MailSendScope = 'tenant',
     [Parameter(ParameterSetName = 'Install')][string[]]$UiAdmins = @(),
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Update')][ValidateRange(0, 24)][int]$UiSessionHours = 0,
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Update')][ValidateSet('full', 'warnings')][string]$HostLogs,
@@ -187,10 +196,12 @@ $script:MailScopeNew = $false   # set by Install-Monitor: the Exchange Mail.Send
 $script:Confirmed = $false      # -UpdateAll asked one time: no "Continue?" for each installation
 $script:Batch = $false          # -UpdateAll: no wait for the first run, no test emails
 $script:PreviousSubscription = $null   # -Tenant switched the Azure CLI away from this subscription
+$script:MeMail = ''             # the email address of the signed-in account (empty: it has no mailbox)
 $script:TenantName = ''
 $script:TenantDomains = @()
 $script:TenantDomain = ''
 $script:Steps = 9
+$script:AzVersion = $null       # set by Initialize-AzureCli
 $script:RolesMade = @{}         # role assignments that this run made: "<role>|<scope>" -> time
 $script:WorkspaceId = ''        # set by Set-Infrastructure
 $script:GrantsMade = @()        # app roles that this run granted (Grant-AppRole)
@@ -569,7 +580,7 @@ function Get-TenantLabel {
 }
 
 # The monitor sends as the alert mailbox: it must be a mailbox of this tenant.
-function Test-AlertMailbox([string]$Email) {
+function Test-AlertMailbox([string]$Email, [switch]$WarnOnly) {
     $domain = ($Email -split '@')[-1].ToLowerInvariant()
     $where = if ($script:TenantName) { "$($script:TenantName) ($($script:TenantDomain))" } else { "tenant $($script:TenantId)" }
     if ($script:TenantDomains.Count -and $domain -notin $script:TenantDomains) {
@@ -583,7 +594,7 @@ function Test-AlertMailbox([string]$Email) {
     $found = $null
     try {
         $found = @((Invoke-Rest -Method GET -Url "$($script:Graph)/users" -Query @{
-            '$filter' = "mail eq '$e' or userPrincipalName eq '$e'"; '$select' = 'id,mail,userPrincipalName' }).value)
+            '$filter' = "mail eq '$e' or userPrincipalName eq '$e'"; '$select' = 'id,mail,userPrincipalName,proxyAddresses,assignedPlans' }).value)
     }
     catch { Write-Warn2 "Cannot check the alert mailbox $Email in Entra ID. The install continues."; return }
     if (-not $found.Count) {
@@ -594,19 +605,145 @@ function Test-AlertMailbox([string]$Email) {
     if (-not $upn.Count) {
         Write-Warn2 "The user principal name of $Email is $($found[0].userPrincipalName). If alert emails fail, use that name as the alert mailbox."
     }
+    # Exchange Online gives each mailbox an email address in Entra ID. An admin account often has none.
+    # No email address, no proxy address, and no Exchange Online license: it is certain that there is
+    # no mailbox, so stop before any change. If only the email address is missing, or Graph did not
+    # return all three properties: only warn. -Update also only warns: it deploys code, and it does
+    # not take -AdminEmail.
+    $user = if ($upn.Count) { $upn[0] } else { $found[0] }
+    if ("$(Get-Value $user 'mail')") { return }
+    $fix = 'Use a licensed mailbox or a shared mailbox (free, no license) as the alert mailbox: -AdminEmail <address>. ' +
+        'To make a shared mailbox: docs/GETTING_STARTED.md#create-a-shared-mailbox'
+    $licensed = @(@(Get-Value $user 'assignedPlans') | Where-Object {
+            $_ -and "$(Get-Value $_ 'service')" -eq 'exchange' -and "$(Get-Value $_ 'capabilityStatus')" -eq 'Enabled' })
+    $addresses = @(@(Get-Value $user 'proxyAddresses') | Where-Object { $_ })
+    $complete = -not @('mail', 'proxyAddresses', 'assignedPlans' | Where-Object { -not $user.PSObject.Properties[$_] }).Count
+    if ($complete -and -not $licensed.Count -and -not $addresses.Count -and -not $WarnOnly) {
+        Stop-Install ("$Email has no mailbox: the account has no email address and no Exchange Online license. " +
+            'The monitor sends every alert as the alert mailbox, so it cannot use this account.') $fix
+    }
+    Write-Warn2 "$Email has no email address in Entra ID. If it has no mailbox, the monitor cannot send the alerts as this account."
+    Write-Info $fix
+}
+
+# The alert mailbox question. Your own account is the default only if it has an email address.
+function Read-AlertMailbox {
+    Write-Info 'The alert mailbox sends and receives every alert email. It must have a mailbox: a licensed mailbox,'
+    Write-Info "or a shared mailbox (free, no license). It can be another account than your sign-in ($($script:MeUpn))."
+    if ($script:MeMail) { return Read-Default 'Alert mailbox' $script:MeUpn }
+    Write-Info "Your sign-in $($script:MeUpn) has no email address, so it has no mailbox and cannot be the alert mailbox."
+    return Read-Default 'Alert mailbox' ''
+}
+
+# The Mail.Send question of a first install. A rerun keeps the scope (app setting MAIL_SEND_SCOPE).
+function Read-MailSendScope([string]$Mailbox) {
+    Write-Host ''
+    Write-Host 'How can the monitor send email?'
+    Write-Host '  1. As every mailbox in the tenant (Graph Mail.Send). No Exchange Online module and no more sign-in.'
+    Write-Host "  2. As the alert mailbox only ($Mailbox). The script installs the PowerShell module"
+    Write-Host '     ExchangeOnlineManagement if it is missing. Then you sign in to Exchange Online with a URL and a'
+    Write-Host '     code (device code). You need Exchange Administrator or Global Administrator.'
+    $answer = Read-Default 'Choice' '1'
+    if ($answer -match '^(1|tenant)$') { return 'tenant' }
+    if ($answer -match '^(2|mailbox)$') { return 'mailbox' }
+    Stop-Install "'$answer' is not a choice. Type 1 or 2." 'To skip the question, add -MailSendScope tenant or -MailSendScope mailbox.'
+}
+
+# The Azure CLI on this computer. The script asks before it installs or upgrades it.
+# With -Yes it does not ask. In a dry run it shows the command and stops.
+
+function Get-Platform { if ($IsWindows) { 'Windows' } elseif ($IsMacOS) { 'macOS' } else { 'Linux' } }
+
+function Test-Tool([string]$Name) { return [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
+
+# Run a tool with its output on the console. The exit code is in $LASTEXITCODE.
+# Call it as a statement. An assignment or a pipeline takes the tool's output from the console.
+function Invoke-Tool([string[]]$Command) {
+    $exe, $arguments = $Command
+    & $exe @arguments
+}
+
+function Confirm-Tool([string]$Question) {
+    if ($Yes) { return $true }
+    return (Read-Host "$Question [y/N]") -match '^(y|yes)$'
+}
+
+# The command that installs the Azure CLI with the package manager of this computer, or nothing.
+function Get-AzInstallCommand {
+    switch (Get-Platform) {
+        'Windows' { if (Test-Tool 'winget') { return @('winget', 'install', '--id', 'Microsoft.AzureCLI', '--source', 'winget') } }
+        'macOS' { if (Test-Tool 'brew') { return @('brew', 'install', 'azure-cli') } }
+    }
+}
+
+function Get-AzInstallHelp {
+    $how = switch (Get-Platform) {
+        'Windows' { 'winget install --id Microsoft.AzureCLI --source winget. No winget: https://learn.microsoft.com/cli/azure/install-azure-cli-windows' }
+        'macOS' { 'brew install azure-cli. No Homebrew: https://brew.sh' }
+        default { 'https://learn.microsoft.com/cli/azure/install-azure-cli-linux' }
+    }
+    return "$how Or use Azure Cloud Shell (https://shell.azure.com)."
+}
+
+# An install on Windows changes PATH in the registry. This process still has the old PATH.
+function Update-SessionPath {
+    if ((Get-Platform) -ne 'Windows') { return }
+    $have = @($env:Path -split ';')
+    foreach ($scope in 'Machine', 'User') {
+        foreach ($dir in @("$([Environment]::GetEnvironmentVariable('Path', $scope))" -split ';')) {
+            if ($dir -and $have -notcontains $dir) { $env:Path += ";$dir"; $have += $dir }
+        }
+    }
+}
+
+function Get-AzVersion { return [version](Get-Value (Invoke-Az version) 'azure-cli') }
+
+function Install-AzureCli {
+    $missing = 'The Azure CLI (az) is not installed.'
+    $command = @(Get-AzInstallCommand)
+    if (-not $command.Count) { Stop-Install $missing (Get-AzInstallHelp) }
+    $line = $command -join ' '
+    if ($DryRun) { Stop-Install $missing "$line. Or run the script without -DryRun: it asks to install the Azure CLI." }
+    Write-Warn2 $missing
+    Write-Info "The script can install it with this command: $line"
+    if ((Get-Platform) -eq 'Windows') { Write-Info 'Windows can ask for administrator permission.' }
+    if (-not (Confirm-Tool 'Install the Azure CLI now?')) { Stop-Install $missing $line }
+    Write-Change "Install the Azure CLI: $line"
+    Invoke-Tool $command
+    $code = $LASTEXITCODE
+    Update-SessionPath
+    if (-not (Test-Tool 'az')) {
+        if ($code) { Stop-Install "The Azure CLI did not install ($($command[0]) exit code $code)." (Get-AzInstallHelp) }
+        Stop-Install 'The Azure CLI is installed, but this PowerShell window does not find it.' `
+            'Close this window. Open a new PowerShell 7 window. Run the script again.'
+    }
+    Write-Ok 'Azure CLI installed'
+}
+
+function Update-AzureCli {
+    $old = "Azure CLI $($script:AzVersion) is too old. This script needs $($script:MinAzVersion) or later."
+    if ($DryRun) { Stop-Install $old 'az upgrade' }
+    Write-Warn2 $old
+    if (-not (Confirm-Tool 'Upgrade the Azure CLI now (az upgrade)?')) { Stop-Install $old 'az upgrade' }
+    Write-Change 'Upgrade the Azure CLI: az upgrade --yes'
+    Invoke-Tool @('az', 'upgrade', '--yes')
+    $script:AzVersion = Get-AzVersion
+    if ($script:AzVersion -lt $script:MinAzVersion) {
+        Stop-Install "$old The upgrade did not install a newer version." (Get-AzInstallHelp)
+    }
+    Write-Ok "Azure CLI upgraded to $($script:AzVersion)"
+}
+
+# The Azure CLI is present and new enough. Call it as a statement (see Invoke-Tool).
+function Initialize-AzureCli {
+    if (-not (Test-Tool 'az')) { Install-AzureCli }
+    $script:AzVersion = Get-AzVersion
+    if ($script:AzVersion -lt $script:MinAzVersion) { Update-AzureCli }
 }
 
 function Test-Prerequisites {
-    if (-not (Get-Command az -ErrorAction SilentlyContinue)) {
-        Stop-Install 'The Azure CLI (az) is not installed.' `
-            'Windows: winget install Microsoft.AzureCLI. macOS: brew install azure-cli. Or use Azure Cloud Shell.'
-    }
-    $ver = Invoke-Az version
-    $azVersion = [version](Get-Value $ver 'azure-cli')
-    if ($azVersion -lt $script:MinAzVersion) {
-        Stop-Install "Azure CLI $azVersion is too old. This script needs $($script:MinAzVersion) or later." 'az upgrade'
-    }
-    Write-Ok "Azure CLI $azVersion, PowerShell $($PSVersionTable.PSVersion)"
+    Initialize-AzureCli
+    Write-Ok "Azure CLI $($script:AzVersion), PowerShell $($PSVersionTable.PSVersion)"
 
     $wantTenant = ''
     if ($Tenant) {
@@ -649,6 +786,7 @@ function Test-Prerequisites {
     }
     $script:MeId = $me.id
     $script:MeUpn = $me.userPrincipalName
+    $script:MeMail = "$(Get-Value $me 'mail')"
     Read-Organization
     Write-Ok "Signed in as $($script:MeUpn)"
     Write-Info "Tenant:       $(Get-TenantLabel)"
@@ -672,13 +810,27 @@ function Read-Default([string]$Question, [string]$Default) {
     return $answer.Trim()
 }
 
+# Start each registration, then wait for all of them. Azure registers them at the same time, so the
+# wait is the time of the slowest one, not the sum. A registration continues in Azure if the script stops.
 function Register-Providers {
-    foreach ($ns in 'Microsoft.Web', 'Microsoft.Storage', 'Microsoft.Insights', 'Microsoft.OperationalInsights',
-        'Microsoft.ManagedIdentity') {
-        $state = (Invoke-Az provider show --namespace $ns --query registrationState)
-        if ($state -ne 'Registered') {
-            Invoke-AzChange -What "Register resource provider $ns" provider register --namespace $ns --wait | Out-Null
+    $pending = @(foreach ($ns in 'Microsoft.Web', 'Microsoft.Storage', 'Microsoft.Insights',
+            'Microsoft.OperationalInsights', 'Microsoft.ManagedIdentity') {
+            if ((Invoke-Az provider show --namespace $ns --query registrationState) -ne 'Registered') {
+                Invoke-AzChange -What "Register resource provider $ns" provider register --namespace $ns | Out-Null
+                $ns
+            }
+        })
+    if ($DryRun -or -not $pending.Count) { return }
+    Write-Info 'Waiting for Azure to register them. In a new subscription, this can take some minutes.'
+    $deadline = (Get-Date).AddMinutes(15)
+    while ($true) {
+        $pending = @($pending | Where-Object { (Invoke-Az provider show --namespace $_ --query registrationState) -ne 'Registered' })
+        if (-not $pending.Count) { return }
+        if ((Get-Date) -gt $deadline) {
+            Stop-Install "Azure did not register these resource providers in 15 minutes: $($pending -join ', ')." `
+                'Wait some minutes. The registration continues in Azure.'
         }
+        Start-Sleep -Seconds 10
     }
 }
 
@@ -862,6 +1014,8 @@ $script:OldAssignmentName = 'M365 ATO Monitor Mail.Send'
 function Get-SendGroupName { return "$($script:N.Base)-senders" }
 
 function Connect-Exchange {
+    Write-Info 'This step is for -MailSendScope mailbox only. To skip it, press Ctrl+C and run the script again'
+    Write-Info 'with -MailSendScope tenant: no Exchange Online module and no Exchange Online sign-in.'
     if (-not (Get-Module -ListAvailable -Name ExchangeOnlineManagement)) {
         Write-Change 'Install the PowerShell module ExchangeOnlineManagement (PowerShell Gallery, current user)'
         try { Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Force -ErrorAction Stop }
@@ -1661,8 +1815,10 @@ function Install-Monitor {
     if (-not $loc) { $loc = Read-Default 'Azure region (Flex Consumption)' 'eastus' }
     $checked = Test-FlexLocation $loc -Soft
     if ($checked) { $loc = $checked }
-    $email = if ($AdminEmail) { $AdminEmail } elseif ($existing['ADMIN_EMAIL']) { $existing['ADMIN_EMAIL'] } else {
-        Read-Default 'Alert mailbox (a licensed mailbox; it sends and receives the alerts)' $script:MeUpn }
+    $email = if ($AdminEmail) { $AdminEmail } elseif ($existing['ADMIN_EMAIL']) { $existing['ADMIN_EMAIL'] } else { Read-AlertMailbox }
+    if (-not $email) {
+        Stop-Install 'The alert mailbox is missing.' 'Add -AdminEmail <address>: a licensed mailbox or a shared mailbox (free, no license) of this tenant.'
+    }
     if ($email -notmatch '^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$') { Stop-Install "'$email' is not an email address." }
     # A change in the management UI is kept in Table Storage, not in the app setting, and wins over it.
     # $active is the alert mailbox that the running monitor uses; $fromUi is set if it is a UI change.
@@ -1670,8 +1826,13 @@ function Install-Monitor {
     $active = if ($existingRg) { Get-ActiveAlertMailbox } else { '' }
     $fromUi = if ($active -and $active -ne "$($existing['ADMIN_EMAIL'])") { $active } else { '' }
     $shown = if ($fromUi) { $fromUi } else { $email }
-    Test-AlertMailbox $(if ($AdminEmail) { $email } else { $shown })
-    $scope = if (Test-Bound 'MailSendScope') { $MailSendScope } elseif ($existing['MAIL_SEND_SCOPE']) { $existing['MAIL_SEND_SCOPE'] } else { $MailSendScope }
+    Test-AlertMailbox $(if ($AdminEmail) { $email } else { $shown }) -WarnOnly:$isUpdate
+    # -MailSendScope, else the scope of the installation, else the answer to a question. With -Yes
+    # or -Update there is no question: the default (tenant).
+    $scope = if (Test-Bound 'MailSendScope') { $MailSendScope }
+             elseif ($existing['MAIL_SEND_SCOPE']) { $existing['MAIL_SEND_SCOPE'] }
+             elseif ($Yes -or $isUpdate) { $MailSendScope }
+             else { Read-MailSendScope $shown }
     # -Update deploys code; it does not sign in to Exchange Online. A rerun without -Update does.
     $exchangeStep = $scope -eq 'mailbox' -and -not $isUpdate
     $respond = switch ($ResponsePermissions) {
@@ -1691,6 +1852,7 @@ function Install-Monitor {
     Write-Host ''
     Write-Host 'Plan' -ForegroundColor Cyan
     Write-Info "Tenant:          $(Get-TenantLabel)"
+    Write-Info "Signed in as:    $($script:MeUpn) (the account that installs)"
     Write-Info "Resource group:  $($script:N.ResourceGroup) ($loc)$(if ($existingRg) { ' - exists, will be checked and repaired' })"
     Write-Info "Function App:    $($script:N.FunctionApp) (Flex Consumption, Python 3.12)"
     if ($shown -ne $email) { Write-Info "Alert mailbox:   $shown (set in the management UI; it stays)" }
@@ -1705,6 +1867,7 @@ function Install-Monitor {
         if ($exchangeStep) {
             Write-Info '                 Needs the module ExchangeOnlineManagement (installed if missing) and an Exchange'
             Write-Info '                 Online sign-in: the script shows a URL and a code to enter in any browser.'
+            Write-Info '                 To install without the module and the sign-in, use -MailSendScope tenant.'
         }
     }
     Write-Info "Graph roles:     $($graphRoles -join ', ')"
@@ -1927,6 +2090,9 @@ function Update-AllInstallations {
     Write-Host "Update $($records.Count) installation(s) with the code in this folder:"
     $records | ForEach-Object { Write-Host "  $($_.tenantName) ($($_.domain))" }
     Confirm-Or-Stop 'Continue?'
+    # Before the loop: the loop collects the output of each installation, and an install of the
+    # Azure CLI must write to the console.
+    Initialize-AzureCli
     $script:Confirmed = $true
     $script:Batch = $true
     try {
@@ -1952,9 +2118,12 @@ function Update-AllInstallations {
 function Show-Usage {
     @'
 M365 ATO Monitor installer. Needs PowerShell 7.2 or later and the Azure CLI 2.60 or later.
+If the Azure CLI is missing or too old, the script asks to install or upgrade it.
 
 Install, or repair (run it again at any time):
   ./install.ps1 -AdminEmail <alert mailbox> -Location <region>
+Install with the defaults and no questions:
+  ./install.ps1 -AdminEmail <alert mailbox> -Yes
 Install in another tenant:
   ./install.ps1 -Tenant <domain> -AdminEmail <alert mailbox> -Location <region>
 
@@ -1972,9 +2141,10 @@ Options:
   -Tenant <domain or ID>     The tenant. Default: the tenant of the Azure CLI sign-in.
   -SubscriptionId <ID>       The subscription. Default: the Azure CLI subscription.
   -Name <name>               The base name of the resources. Default: m365-ato-monitor.
-  -MailSendScope <scope>     mailbox (default): the app sends only as the alert mailbox. It needs an
-                             Exchange Online sign-in (a URL and a code). tenant: any mailbox.
-                             Type the word mailbox or tenant, not an address.
+  -MailSendScope <scope>     tenant (default): the app can send as any mailbox. mailbox: the app
+                             sends only as the alert mailbox. It needs an Exchange Online sign-in
+                             (a URL and a code). A first install asks. Type the word tenant or
+                             mailbox, not an address.
   -ResponsePermissions <a>   ask (default), yes, or no: the permissions for revoke sessions,
                              block sign-in, and turn off inbox rules. They stay off until you
                              turn them on in the management UI.
@@ -1985,7 +2155,9 @@ Options:
                              (about 85% less log volume). The monitor's own logs do not change.
                              Later runs keep the value.
   -DryRun                    Show each change. Make no change.
-  -Yes                       Ask no questions.
+  -Yes                       Ask no questions and use the defaults: region eastus, Mail.Send for
+                             every mailbox, the response permissions. Install or upgrade the
+                             Azure CLI with no question. No wait for the first monitor run.
   -Help                      Show this text. Details: Get-Help ./install.ps1 -Detailed
 '@
 }

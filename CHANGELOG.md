@@ -4,6 +4,12 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- If the Azure CLI is missing, `install.ps1` asks to install it (winget on Windows, Homebrew on macOS). If the Azure CLI is older than 2.60, it asks to run `az upgrade`. With `-Yes` it does not ask. With `-DryRun` it shows the command and stops.
+- `install.ps1` registers the Azure resource providers at the same time. In a new subscription, the wait is the time of the slowest registration, not the sum of all five.
+- The install instructions start with the PowerShell 7 install on Windows (winget).
+- A first install asks how the monitor can send email. The default is now Graph `Mail.Send` for every mailbox (`-MailSendScope tenant`), with no Exchange Online sign-in. Before, the default was `mailbox`, which needs an Exchange Online sign-in with a device code. Answer 2, or `-MailSendScope mailbox`, limits Mail.Send to the alert mailbox. An installation keeps its scope.
+- Getting Started has a quick install: one command with `-Yes`, which uses the defaults and asks no questions.
+- `install.ps1` offers your own account as the alert mailbox only if it has an email address. It stops before any change when the alert mailbox is an account with no mailbox, for example an admin account with no license. Such an account has no email address, no proxy address, and no Exchange Online license. The docs show how to make a shared mailbox.
 - Skip HxService backend REST mail reads with the same narrow relay checks as Copilot. This removes backend-IP session alerts when Graph ownership lookup is unavailable. Sign-ins and direct client access still count.
 - Apply the same REST mail-read relay checks to QueryFormulationService, Microsoft Teams Services, GroupsRemoteApiRestClient, and ContactsInferencingEmailProcessor. An app ID alone does not exclude a record.
 

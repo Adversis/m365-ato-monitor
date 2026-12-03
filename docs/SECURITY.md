@@ -52,7 +52,7 @@ The monitor sends IP addresses to proxycheck.io. The optional update check sends
 | Microsoft Graph | `AuditLogsQuery.Read.All` | Application | Always | Search the audit log in Microsoft Purview: up to 180 days of history for the onboarding scan, and the audit log search on the user page. It reads the same audit data as `ActivityFeed.Read`. Each user page search is in History. The scoped pair `AuditLogsQuery-Exchange.Read.All` and `AuditLogsQuery-Entra.Read.All` also works, with Exchange and Entra ID records only |
 | Microsoft Graph | `RoleManagement.Read.Directory` | Application | Always | Read directory role assignments: who has Global Administrator and the other roles in Settings > Management UI access. Read only |
 | Microsoft Graph | `Application.Read.All` | Application | Always | Read service principals: which tenant owns the app that made a change. An app consent by a Microsoft first-party app is journaled as "Microsoft service" and not emailed. MFA and role changes always alert. Read only. It reads app settings and credential metadata. It does not read secrets |
-| Microsoft Graph | `Mail.Send` | Application | Only with `-MailSendScope tenant` | Send alert emails from `ADMIN_EMAIL`. With `-MailSendScope mailbox` (the default), Exchange Online RBAC for Applications grants "Application Mail.Send" for the members of the group `<name>-senders` only |
+| Microsoft Graph | `Mail.Send` | Application | With `-MailSendScope tenant` (the default) | Send alert emails from `ADMIN_EMAIL`. With `-MailSendScope mailbox`, the app does not have this permission: Exchange Online RBAC for Applications grants "Application Mail.Send" for the members of the group `<name>-senders` only |
 | Microsoft Graph | `User.RevokeSessions.All` | Application | Response permissions | Revoke sessions (automatic, and from the user page) |
 | Microsoft Graph | `User.EnableDisableAccount.All`, `User.Read.All` | Application | Response permissions | Block and unblock sign-in (automatic, and from the user page); read account state |
 | Microsoft Graph | `MailboxSettings.ReadWrite` | Application | Response permissions | Turn inbox rules off or on (automatic, and from the user page). It can change mailbox settings and rules of every mailbox. If necessary, limit it with RBAC for Applications |
@@ -63,7 +63,7 @@ The monitor sends IP addresses to proxycheck.io. The optional update check sends
 
 `install.ps1` grants the response permissions only if you answer yes (default) or use `-ResponsePermissions yes`. The responses stay off until you turn them on in the management UI. `-ResponsePermissions no` removes them.
 
-Graph `Mail.Send` (Application) lets the app send as any mailbox in the tenant. The default install does not grant it: Exchange Online limits the app to the members of one group, which the app cannot change ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)).
+Graph `Mail.Send` (Application) lets the app send as any mailbox in the tenant. The default install grants it. The other option needs an Exchange Online sign-in with a device code and the Exchange Administrator role. For this reason, a first install asks which one to use. With `-MailSendScope mailbox`, the app does not get Graph `Mail.Send`: Exchange Online limits the app to the members of one group, which the app cannot change ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). You can change an installation to `mailbox` at any time.
 
 Monitoring Reader applies to the one Application Insights resource only. It gives no access to mail, users, or the audit log.
 
@@ -177,7 +177,7 @@ Apply these repository settings (GitHub > Settings):
 
 | Limitation | Risk | Mitigation |
 |---|---|---|
-| `Mail.Send` with `-MailSendScope tenant` | Code that runs as the app can send mail as any user | Use the default `-MailSendScope mailbox` ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). A Global Administrator or Exchange Administrator can still add members to the group |
+| `Mail.Send` with `-MailSendScope tenant` | Code that runs as the app can send mail as any user | Use `-MailSendScope mailbox` ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). A Global Administrator or Exchange Administrator can still add members to the group |
 | Write access to the Function App | A person with Contributor (or Website Contributor) on the Function App can deploy code. That code gets the managed identity token and all the app's permissions | Restrict Azure RBAC on the resource group. Give Contributor only to administrators. Azure (not the app) emails the alert mailbox for each code deployment (`alert-<name>-code-deployed`) and each change to the Azure resources (`alert-<name>-azure-change`). The emails come after the change: they do not stop it. A person with Owner can also delete the alerts |
 | proxycheck.io key in Table Storage | A person with table data access to the storage account (for example Storage Table Data Reader) can read the key | Shared key access is off, so only Azure RBAC gives access. The key gives access to proxycheck.io only |
 | proxycheck.io key in the URL | The key is visible to proxycheck.io and to TLS-intercepting proxies | The API requires this. The app removes the key from logs. |

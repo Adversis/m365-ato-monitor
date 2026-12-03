@@ -67,7 +67,7 @@ BeforeAll {
             appRoles = @(@{ id = 'role-ActivityFeed.Read'; value = 'ActivityFeed.Read'; allowedMemberTypes = @('Application') }) }
 
         switch -Regex ($line) {
-            '^version' { return Out @{ 'azure-cli' = '2.70.0' } }
+            '^version' { return Out @{ 'azure-cli' = $(if ($c.azVersion) { $c.azVersion } else { '2.70.0' }) } }
             '^login' {
                 $c.loggedIn = $true
                 $t = Value '--tenant'
@@ -90,11 +90,23 @@ BeforeAll {
                 Use-Sub $want
                 return
             }
+            # providerPolls: namespace -> the number of "provider show" calls after the registration
+            # that still answer Registering.
             '^provider show' {
-                if ($c.webUnregistered -and (Value '--namespace') -eq 'Microsoft.Web') { return Out 'NotRegistered' }
+                $ns = Value '--namespace'
+                if ($c.webUnregistered -and $ns -eq 'Microsoft.Web') { return Out 'NotRegistered' }
+                if ($c.providerPolls -and $c.providerPolls.ContainsKey($ns)) {
+                    if (-not $c.providerStarted -or $c.providerStarted -notcontains $ns) { return Out 'NotRegistered' }
+                    if ($c.providerPolls[$ns] -gt 0) { $c.providerPolls[$ns]--; return Out 'Registering' }
+                }
                 return Out 'Registered'
             }
-            '^provider register' { if ((Value '--namespace') -eq 'Microsoft.Web') { $c.webUnregistered = $false }; return }
+            '^provider register' {
+                $ns = Value '--namespace'
+                if ($ns -eq 'Microsoft.Web') { $c.webUnregistered = $false }
+                $c.providerStarted = @($c.providerStarted | Where-Object { $_ }) + $ns
+                return
+            }
             '^functionapp list-flexconsumption-locations' {
                 if ($c.webUnregistered) { return Fail "ERROR: (MissingSubscriptionRegistration) The subscription is not registered to use namespace 'Microsoft.Web'." }
                 return Out @('eastus', 'westeurope')
@@ -153,7 +165,8 @@ BeforeAll {
                         return Fail ('ERROR: AADSTS700082: The refresh token has expired due to inactivity. Run the command ' +
                                      'below to authenticate interactively: az logout az login --tenant "tenant-1"')
                     }
-                    return Out @{ id = 'me-id'; userPrincipalName = 'admin@contoso.com' }
+                    # meNoMail: an admin account with no mailbox (Entra ID has no email address for it).
+                    return Out @{ id = 'me-id'; userPrincipalName = 'admin@contoso.com'; mail = $(if ($c.meNoMail) { $null } else { 'admin@contoso.com' }) }
                 }
                 if ($u -match '/organization$') {
                     $t = $tenants[$default.tenantId]
@@ -163,6 +176,13 @@ BeforeAll {
                 if ($u -match '/users$' -and $m -eq 'GET') {
                     $mail = if ($f -match "mail eq '([^']+)'") { $Matches[1] } else { '' }
                     $domainOk = $tenants[$default.tenantId].domains -contains ($mail -split '@')[-1]
+                    # nomail@: an account with no mailbox (no email address, no proxy address, no license).
+                    # nosync@: a licensed account for which Entra ID has no email address.
+                    if ($domainOk -and $mail -like 'nomail@*') { return Out @{ value = @(@{ id = 'u-1'; mail = $null; userPrincipalName = $mail; proxyAddresses = @(); assignedPlans = @() }) } }
+                    if ($domainOk -and $mail -like 'nosync@*') {
+                        return Out @{ value = @(@{ id = 'u-1'; mail = $null; userPrincipalName = $mail; proxyAddresses = @()
+                            assignedPlans = @(@{ service = 'exchange'; capabilityStatus = 'Enabled' }, @{ service = 'SharePoint'; capabilityStatus = 'Enabled' }) }) }
+                    }
                     if ($domainOk -and $mail -notlike 'nobody@*') { return Out @{ value = @(@{ id = 'u-1'; mail = $mail; userPrincipalName = $mail }) } }
                     return Out @{ value = @() }
                 }
@@ -636,7 +656,7 @@ Describe 'Install on an empty subscription' {
     }
 }
 
-Describe 'Mail.Send for the alert mailbox (the default)' {
+Describe 'Mail.Send for the alert mailbox only (-MailSendScope mailbox)' {
     BeforeAll {
         New-FakeAzure
         New-FakeExchange
@@ -651,12 +671,6 @@ Describe 'Mail.Send for the alert mailbox (the default)' {
         $AdminEmail = 'security@contoso.com'; $Location = 'eastus'; $Name = 'm365-ato-monitor'
         $ResponsePermissions = 'no'; $MailSendScope = 'mailbox'; $UiAdmins = @(); $SubscriptionId = ''
         Install-Monitor
-    }
-
-    It 'is the default of -MailSendScope' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'install.ps1'), [ref]$null, [ref]$null)
-        $p = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MailSendScope' }
-        $p.DefaultValue.Value | Should -Be 'mailbox'
     }
 
     It 'signs in to Exchange Online with a device code (a URL and a code; no browser opens)' {
@@ -697,6 +711,145 @@ Describe 'Mail.Send for the alert mailbox (the default)' {
     }
 }
 
+Describe 'The Mail.Send question of a first install' {
+    BeforeAll {
+        Mock Start-Sleep {}
+        Mock Write-Host {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = '{"status":"healthy","checks":{"azure_ad_token":"ok"}}' } }
+        Mock Get-Module { [pscustomobject]@{ Name = 'ExchangeOnlineManagement' } } -ParameterFilter { $Name -eq 'ExchangeOnlineManagement' }
+        Mock Import-Module {} -ParameterFilter { $Name -eq 'ExchangeOnlineManagement' }
+        Mock Install-Module {}
+        Mock Complete-Install {}
+        Mock Test-Bound { $false }
+        # Each question, and the answer to "Choice" (the Mail.Send question). Every other answer is y.
+        Mock Read-Host { $global:Asked.Add("$Prompt"); if ("$Prompt" -like 'Choice*') { $global:Choice } else { 'y' } }
+    }
+
+    BeforeEach {
+        New-FakeAzure
+        New-FakeExchange
+        $global:Asked = [System.Collections.Generic.List[string]]::new()
+        $global:Choice = ''
+        $DryRun = $false; $Yes = $false; $Update = $false; $Tenant = ''
+        $AdminEmail = 'security@contoso.com'; $Location = 'eastus'; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'no'; $MailSendScope = 'tenant'; $UiAdmins = @(); $SubscriptionId = ''
+    }
+
+    It 'has tenant as the default of -MailSendScope' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'install.ps1'), [ref]$null, [ref]$null)
+        $p = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'MailSendScope' }
+        $p.DefaultValue.Value | Should -Be 'tenant'
+    }
+
+    It 'asks one time, and Enter gives Mail.Send for every mailbox with no Exchange Online sign-in' {
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Choice*' }) | Should -Be @('Choice [1]')
+        $global:Exo.Calls | Should -BeNullOrEmpty
+        Get-GraphRoles 'sp-app-1' | Should -Contain 'Mail.Send'
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] | Should -Be 'tenant'
+    }
+
+    It 'limits Mail.Send to the alert mailbox for the answer <_>' -ForEach '2', 'mailbox' {
+        $global:Choice = $_
+        Install-Monitor
+        Get-ExoCalls '^Connect-ExchangeOnline device=True$' | Should -HaveCount 1
+        Get-GraphRoles 'sp-app-1' | Should -Not -Contain 'Mail.Send'
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] | Should -Be 'mailbox'
+    }
+
+    It 'does not ask on a rerun: the installation keeps its scope' {
+        $global:Choice = '2'
+        Install-Monitor
+        $global:Asked.Clear()
+        $global:Choice = 'not asked'
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Choice*' }) | Should -BeNullOrEmpty
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] | Should -Be 'mailbox'
+    }
+
+    It 'does not ask with -Yes: every mailbox' {
+        $Yes = $true
+        Install-Monitor
+        $global:Asked | Should -BeNullOrEmpty
+        $global:Exo.Calls | Should -BeNullOrEmpty
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] | Should -Be 'tenant'
+    }
+
+    It 'does not ask with -MailSendScope' {
+        $MailSendScope = 'mailbox'
+        Mock Test-Bound { $true } -ParameterFilter { $Name -eq 'MailSendScope' }
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Choice*' }) | Should -BeNullOrEmpty
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] | Should -Be 'mailbox'
+    }
+
+    It 'stops before any change for an answer that is not a choice' {
+        $global:Choice = 'y'
+        { Install-Monitor } | Should -Throw "*'y' is not a choice*"
+        Get-Calls ' create|appsettings set|provider register|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+        $global:Exo.Calls | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'An account with no mailbox as the alert mailbox' {
+    BeforeEach {
+        New-FakeAzure
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        $DryRun = $false; $Yes = $false; $Update = $false; $Tenant = ''; $SubscriptionId = ''; $AdminEmail = ''
+    }
+
+    It 'offers your own account as the default when it has a mailbox' {
+        Mock Read-Host { '' }
+        Test-Prerequisites
+        Read-AlertMailbox | Should -Be 'admin@contoso.com'
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { "$Prompt" -like '*`[admin@contoso.com`]' }
+    }
+
+    It 'does not offer your own account when it has no mailbox, and says why' {
+        $global:Fake.Created.meNoMail = $true
+        Mock Read-Host { 'shared@contoso.com' }
+        Test-Prerequisites
+        Read-AlertMailbox | Should -Be 'shared@contoso.com'
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { "$Prompt" -notlike '*admin@contoso.com*' }
+        ($global:Said -join "`n") | Should -Match 'Your sign-in admin@contoso\.com has no email address, so it has no mailbox'
+    }
+
+    It 'stops before any change with -Yes and no -AdminEmail when your account has no mailbox' {
+        $global:Fake.Created.meNoMail = $true
+        $Yes = $true; $Location = 'eastus'; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'no'; $MailSendScope = 'tenant'; $UiAdmins = @()
+        { Install-Monitor } | Should -Throw '*alert mailbox is missing*'
+        Get-Calls ' create|appsettings set|provider register|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+    }
+
+    It 'stops before any change when the alert mailbox is an account with no mailbox' {
+        $Yes = $true; $Location = 'eastus'; $Name = 'm365-ato-monitor'; $AdminEmail = 'nomail@contoso.com'
+        $ResponsePermissions = 'no'; $MailSendScope = 'tenant'; $UiAdmins = @()
+        { Install-Monitor } | Should -Throw '*nomail@contoso.com has no mailbox*'
+        ($global:Said -join "`n") | Should -Match 'Fix:.*shared mailbox \(free, no license\)'
+        Get-Calls ' create|appsettings set|provider register|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+    }
+
+    It 'only warns on an update, which cannot take another alert mailbox' {
+        Test-Prerequisites
+        { Test-AlertMailbox 'nomail@contoso.com' -WarnOnly } | Should -Not -Throw
+        ($global:Said -join "`n") | Should -Match 'WARN  nomail@contoso\.com has no email address in Entra ID'
+    }
+
+    It 'only warns when a licensed account has no email address in Entra ID' {
+        Test-Prerequisites
+        Test-AlertMailbox 'nosync@contoso.com'
+        ($global:Said -join "`n") | Should -Match 'WARN  nosync@contoso\.com has no email address in Entra ID'
+    }
+
+    It 'does not warn for a mailbox' {
+        Test-Prerequisites
+        Test-AlertMailbox 'security@contoso.com'
+        ($global:Said -join "`n") | Should -Not -Match 'has no email address'
+    }
+}
+
 Describe 'Change an install from tenant-wide to the alert mailbox' {
     BeforeAll {
         Mock Start-Sleep {}
@@ -720,7 +873,7 @@ Describe 'Change an install from tenant-wide to the alert mailbox' {
     It 'keeps the tenant-wide scope on a rerun without -MailSendScope' {
         New-FakeExchange
         Install-Monitor
-        $MailSendScope = 'mailbox'          # the new default; the stored choice wins
+        $MailSendScope = 'mailbox'          # not given on the command line; the stored choice wins
         $AdminEmail = ''
         Install-Monitor
         $global:Exo.Calls | Should -BeNullOrEmpty
@@ -1097,6 +1250,7 @@ Describe 'A second tenant (-Tenant)' {
 
 Describe 'Update all installations' {
     It 'runs -Update for each saved installation and continues after a failure' {
+        New-FakeAzure   # the Azure CLI check before the loop
         if (Test-Path $env:M365_ATO_MONITOR_HOME) { Remove-Item -Recurse -Force $env:M365_ATO_MONITOR_HOME }
         foreach ($r in @(@{ tenantId = 'tenant-1'; tenantName = 'Contoso'; domain = 'contoso.com'; subscriptionId = 'sub-1'; name = 'm365-ato-monitor' },
                          @{ tenantId = $global:FabrikamId; tenantName = 'Fabrikam'; domain = 'fabrikam.com'; subscriptionId = 'sub-2'; name = 'm365-ato-monitor' })) {
@@ -1220,6 +1374,123 @@ Describe 'Invoke-Az' {
         New-FakeAzure
         { Invoke-Az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals(appId='x')" } | Should -Throw '*az.cmd*'
         $global:Fake.Calls.Count | Should -Be 0
+    }
+}
+
+Describe 'The Azure CLI is missing or too old' {
+    BeforeEach {
+        New-FakeAzure
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        $DryRun = $false; $Yes = $false
+        $global:AzPresent = $false
+        Mock Test-Tool { $global:AzPresent } -ParameterFilter { $Name -eq 'az' }
+        Mock Test-Tool { $true } -ParameterFilter { $Name -in 'winget', 'brew' }
+        Mock Get-Platform { 'Windows' }
+        Mock Update-SessionPath {}
+        # The package manager puts az on the computer.
+        Mock Invoke-Tool { $global:AzPresent = $true; $global:LASTEXITCODE = 0 }
+    }
+
+    It 'installs it with winget after a yes' {
+        Mock Read-Host { 'y' }
+        Initialize-AzureCli
+        Should -Invoke Invoke-Tool -Times 1 -Exactly -ParameterFilter {
+            ($Command -join ' ') -eq 'winget install --id Microsoft.AzureCLI --source winget' }
+        Should -Invoke Update-SessionPath -Times 1 -Exactly
+        $script:AzVersion | Should -Be ([version]'2.70.0')
+    }
+
+    It 'installs it with Homebrew on macOS' {
+        Mock Get-Platform { 'macOS' }
+        Mock Read-Host { 'y' }
+        Initialize-AzureCli
+        Should -Invoke Invoke-Tool -Times 1 -Exactly -ParameterFilter { ($Command -join ' ') -eq 'brew install azure-cli' }
+    }
+
+    It 'does not install it without a yes' -ForEach @(@{ Answer = 'n' }, @{ Answer = '' }) {
+        Mock Read-Host { $Answer }
+        { Initialize-AzureCli } | Should -Throw '*Azure CLI (az) is not installed*'
+        Should -Invoke Invoke-Tool -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Fix:\s+winget install --id Microsoft\.AzureCLI --source winget'
+    }
+
+    It 'installs it with no question for -Yes' {
+        $Yes = $true
+        Mock Read-Host { throw 'The script asked a question.' }
+        Initialize-AzureCli
+        Should -Invoke Invoke-Tool -Times 1 -Exactly
+    }
+
+    It 'does not install it in a dry run, also with -Yes' {
+        $DryRun = $true; $Yes = $true
+        Mock Read-Host { throw 'The script asked a question.' }
+        { Initialize-AzureCli } | Should -Throw '*Azure CLI (az) is not installed*'
+        Should -Invoke Invoke-Tool -Times 0 -Exactly
+    }
+
+    It 'shows the instructions when the computer has no package manager for it' -ForEach @(
+        @{ Platform = 'Linux'; Help = 'install-azure-cli-linux' }
+        @{ Platform = 'Windows'; Help = 'install-azure-cli-windows' }
+    ) {
+        Mock Get-Platform { $Platform }
+        Mock Test-Tool { $false } -ParameterFilter { $Name -in 'winget', 'brew' }
+        Mock Read-Host { throw 'The script asked a question.' }
+        { Initialize-AzureCli } | Should -Throw '*Azure CLI (az) is not installed*'
+        Should -Invoke Invoke-Tool -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match $Help
+    }
+
+    It 'stops when the package manager fails' {
+        Mock Read-Host { 'y' }
+        Mock Invoke-Tool { $global:LASTEXITCODE = 1 }
+        { Initialize-AzureCli } | Should -Throw '*did not install (winget exit code 1)*'
+    }
+
+    It 'asks for a new window when az is installed but not on PATH' {
+        Mock Read-Host { 'y' }
+        Mock Invoke-Tool { $global:LASTEXITCODE = 0 }
+        { Initialize-AzureCli } | Should -Throw '*this PowerShell window does not find it*'
+    }
+
+    Context 'an old Azure CLI' {
+        BeforeEach {
+            $global:AzPresent = $true
+            $global:Fake.Created.azVersion = '2.50.0'
+            Mock Invoke-Tool { $global:Fake.Created.azVersion = '2.75.0'; $global:LASTEXITCODE = 0 }
+        }
+
+        It 'upgrades it after a yes' {
+            Mock Read-Host { 'y' }
+            Initialize-AzureCli
+            Should -Invoke Invoke-Tool -Times 1 -Exactly -ParameterFilter { ($Command -join ' ') -eq 'az upgrade --yes' }
+            $script:AzVersion | Should -Be ([version]'2.75.0')
+        }
+
+        It 'does not upgrade it without a yes' {
+            Mock Read-Host { '' }
+            { Initialize-AzureCli } | Should -Throw '*Azure CLI 2.50.0 is too old*'
+            Should -Invoke Invoke-Tool -Times 0 -Exactly
+        }
+
+        It 'does not upgrade it in a dry run, also with -Yes' {
+            $DryRun = $true; $Yes = $true
+            { Initialize-AzureCli } | Should -Throw '*Azure CLI 2.50.0 is too old*'
+            Should -Invoke Invoke-Tool -Times 0 -Exactly
+        }
+
+        It 'stops when the upgrade leaves the old version' {
+            $Yes = $true
+            Mock Invoke-Tool { $global:LASTEXITCODE = 1 }
+            { Initialize-AzureCli } | Should -Throw '*did not install a newer version*'
+        }
+    }
+
+    It 'does not start a package manager when az is present and current' {
+        $global:AzPresent = $true
+        Mock Read-Host { throw 'The script asked a question.' }
+        Initialize-AzureCli
+        Should -Invoke Invoke-Tool -Times 0 -Exactly
     }
 }
 
@@ -1401,6 +1672,51 @@ Describe 'New subscription' {
         $register | Should -BeGreaterOrEqual 0
         $check | Should -BeGreaterThan $register
         @(Get-Calls '^functionapp create').Count | Should -Be 1
+    }
+}
+
+Describe 'Resource provider registration' {
+    BeforeEach {
+        New-FakeAzure
+        Mock Start-Sleep {}
+        Mock Write-Host {}
+        $DryRun = $false
+    }
+
+    It 'starts every registration before it waits, and waits for the slowest one' {
+        $global:Fake.Created.providerPolls = @{ 'Microsoft.Web' = 3; 'Microsoft.Storage' = 1 }
+        Register-Providers
+        $lines = [string[]]@($global:Fake.Calls.Line)
+        $registers = @($lines | Where-Object { $_ -match '^provider register' })
+        $registers.Count | Should -Be 2
+        $registers | Should -Not -Match '--wait'
+        # The script reads the state of all five, starts the two registrations, and only then waits.
+        $lastRegister = [array]::FindLastIndex($lines, [Predicate[string]]{ param($l) $l -match '^provider register' })
+        $lastRegister | Should -BeLessThan 7
+        Should -Invoke Start-Sleep -Times 3 -Exactly
+        Invoke-Az provider show --namespace Microsoft.Web --query registrationState | Should -Be 'Registered'
+    }
+
+    It 'does not wait when every provider is registered' {
+        Register-Providers
+        @(Get-Calls '^provider register').Count | Should -Be 0
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+
+    It 'stops after 15 minutes and names the providers that are not registered' {
+        $global:Fake.Created.providerPolls = @{ 'Microsoft.Web' = 1000 }
+        $global:Clock = Get-Date
+        Mock Get-Date { $global:Clock }
+        Mock Start-Sleep { $global:Clock = $global:Clock.AddSeconds($Seconds) }
+        { Register-Providers } | Should -Throw '*did not register these resource providers in 15 minutes: Microsoft.Web*'
+    }
+
+    It 'only shows the plan in a dry run' {
+        $DryRun = $true
+        $global:Fake.Created.providerPolls = @{ 'Microsoft.Web' = 3 }
+        Register-Providers
+        @(Get-Calls '^provider register').Count | Should -Be 0
+        Should -Invoke Start-Sleep -Times 0 -Exactly
     }
 }
 
