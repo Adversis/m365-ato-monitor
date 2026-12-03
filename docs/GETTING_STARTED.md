@@ -11,11 +11,38 @@ Use a Microsoft 365 commercial tenant. GCC, GCC High, DoD, and 21Vianet are outs
 | Tool | Check | Install |
 |---|---|---|
 | PowerShell 7.2 or later | `pwsh --version` | Windows: `winget install --id Microsoft.PowerShell --source winget`. macOS: `brew install powershell` (not `--cask`). Linux: [Install PowerShell on Linux](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) |
-| Azure CLI 2.60 or later | `az version` | Windows: `winget install --id Microsoft.AzureCLI --source winget`. macOS: `brew install azure-cli`. Linux: [Install the Azure CLI on Linux](https://learn.microsoft.com/cli/azure/install-azure-cli-linux). Older version: `az upgrade` |
+| Azure CLI 2.60 or later | `az version` | The installer asks to install it (Windows and macOS) or to upgrade it. To do it yourself: Windows: `winget install --id Microsoft.AzureCLI --source winget`. macOS: `brew install azure-cli`. Linux: [Install the Azure CLI on Linux](https://learn.microsoft.com/cli/azure/install-azure-cli-linux). Older version: `az upgrade` |
+| Git | `git --version` | To clone the repository. Windows: `winget install --id Git.Git --source winget`. macOS: `brew install git` |
 
-Use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode if you cannot install the tools. To clone the repository on your computer, install Git.
+If you cannot install the tools, use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode.
 
 Run the commands in PowerShell 7 (`pwsh`). From bash or zsh, start the installer with `pwsh ./install.ps1`.
+
+#### PowerShell 7 on Windows
+
+Windows comes with Windows PowerShell 5.1. The installer does not run in it. Install PowerShell 7:
+
+```powershell
+winget install --id Microsoft.PowerShell --source winget
+```
+
+PowerShell 7 does not replace Windows PowerShell 5.1. The two are separate programs. After the install, open a new **PowerShell 7** window from the Start menu, or run `pwsh`. Run all commands of this guide in that window.
+
+To upgrade a PowerShell 7 that is older than 7.2:
+
+```powershell
+winget upgrade --id Microsoft.PowerShell --source winget
+```
+
+#### The Azure CLI
+
+You do not have to install the Azure CLI first. The installer checks it in step 1:
+
+- If the Azure CLI is missing, the installer shows the install command and asks **Install the Azure CLI now?** It uses winget on Windows and Homebrew on macOS. Windows can ask for administrator permission. On Linux, and on a computer with no winget or Homebrew, the installer shows the instructions and stops.
+- If the Azure CLI is older than 2.60, the installer asks to run `az upgrade`.
+- If you answer no, the installer stops and shows the command.
+- With `-Yes`, the installer does not ask. It installs or upgrades the Azure CLI.
+- With `-DryRun`, the installer does not install or upgrade. It shows the command and stops.
 
 ### Azure subscription
 
@@ -60,7 +87,7 @@ Subscriptions > the subscription > **Overview** > **Offer** shows the type (pay-
 |---|---|---|---|
 | Azure subscription | Owner, or Contributor + User Access Administrator | Yes | The script creates role assignments for the managed identity and the monitor app |
 | Entra ID | Privileged Role Administrator, or Global Administrator | Yes | The script grants admin consent for Microsoft Graph application permissions. Only these two roles can grant them. Application Administrator and Cloud Application Administrator cannot |
-| Exchange Online | Exchange Administrator, or Global Administrator | Only with `-MailSendScope mailbox` (the default) | The script signs in to Exchange Online to limit Mail.Send to the alert mailbox. Without this role, use `-MailSendScope tenant`: Graph Mail.Send for every mailbox, no Exchange sign-in |
+| Exchange Online | Exchange Administrator, or Global Administrator | Only with `-MailSendScope mailbox` | The script signs in to Exchange Online to limit Mail.Send to the alert mailbox. Without this role, use the default (`-MailSendScope tenant`): Graph Mail.Send for every mailbox, no Exchange sign-in |
 | Entra ID | Permission to register applications (the default for users, or Application Developer) | Yes | The script creates two app registrations: the monitor and the management UI |
 
 Global Administrator covers all the Entra ID and Exchange roles. Without it, the smallest set is Privileged Role Administrator plus Exchange Administrator, or Privileged Role Administrator alone with `-MailSendScope tenant`.
@@ -93,7 +120,45 @@ az functionapp list-flexconsumption-locations --query "[].name" -o tsv
 
 ### Alert mailbox
 
-A licensed or shared mailbox in the tenant. The monitor sends every email as this mailbox, to this mailbox. To also send alerts to other addresses, add them after the install (Settings > Email > Extra recipients).
+The alert mailbox (`-AdminEmail`) is a licensed mailbox or a shared mailbox in the tenant. The monitor sends every email as this mailbox, to this mailbox. To also send alerts to other addresses, add them after the install (Settings > Email > Extra recipients).
+
+The alert mailbox and the account that installs are two different things:
+
+| | The account that installs | The alert mailbox |
+|---|---|---|
+| What it is | Your admin account. You sign in with it when the script runs | The address in `-AdminEmail` |
+| What the monitor does with it | Nothing after the install. It gets the Monitor.Admin role for the management UI | The monitor sends every alert and report as this mailbox, to this mailbox |
+| Roles | [Necessary](#roles-for-the-person-who-installs) | Not necessary |
+| Mailbox | Not necessary | Necessary: a licensed mailbox, or a shared mailbox (free) |
+
+If your admin account has a mailbox, the two can be the same account. An admin account often has no license, and then it has no mailbox. In that case, use a shared mailbox. A group or a contact cannot be the alert mailbox.
+
+The installer checks the alert mailbox in step 2, before it makes a change:
+
+- If your own account has no email address, the installer does not offer it as the alert mailbox.
+- If the alert mailbox has no email address, no proxy address, and no Exchange Online license, the installer stops. Such an account has no mailbox. With `-Update`, the installer shows a warning and continues.
+- If only the email address is missing in Entra ID, the installer shows a warning.
+- With `-MailSendScope mailbox`, the Exchange Online step also checks the mailbox.
+
+The check does not find every case. An account that has an email address but no mailbox passes it, for example a user whose license was removed. The alert emails then fail after the install with `MailboxNotEnabledForRESTAPI`. To correct it, change the alert mailbox in the management UI (Settings > Email).
+
+#### Create a shared mailbox
+
+A shared mailbox for the security team is a good alert mailbox. It is free and needs no license (up to 50 GB).
+
+1. Open the [Microsoft 365 admin center](https://admin.microsoft.com). Go to **Teams & groups** > **Shared mailboxes**. Select **Add a shared mailbox**.
+2. Enter a name, for example `Security Alerts`. The name gives the email address. To use another address, change it, for example to `security@contoso.com`. Select **Save changes**.
+3. Select **Add members to this mailbox**. If you cannot add members yet, wait some minutes. Add the people who read the alerts. The mailbox shows in their Outlook after they restart Outlook.
+4. Use the address as `-AdminEmail`.
+
+Or in Exchange Online PowerShell:
+
+```powershell
+New-Mailbox -Shared -Name "Security Alerts" -PrimarySmtpAddress security@contoso.com
+Add-MailboxPermission -Identity security@contoso.com -User sam@contoso.com -AccessRights FullAccess
+```
+
+Details: [Create a shared mailbox](https://learn.microsoft.com/microsoft-365/admin/email/create-a-shared-mailbox) (Microsoft). A person who is not a member can also get the alerts: add the address in Settings > Email > Extra recipients after the install.
 
 ### proxycheck.io API key (recommended)
 
@@ -101,17 +166,63 @@ Without a key, proxycheck.io allows 100 IP lookups per day. A free key allows 1,
 
 ## 2. Install
 
+### Quick install
+
+To install with the defaults and no questions, paste these commands into PowerShell 7. Replace `security@contoso.com` with your [alert mailbox](#alert-mailbox). Then wait until the script prints `Done.`
+
+```powershell
+git clone https://github.com/Adversis/m365-ato-monitor.git
+cd m365-ato-monitor
+./install.ps1 -AdminEmail security@contoso.com -Yes
+```
+
+`-Yes` answers every question for you. Read what it accepts before you use it:
+
+| With `-Yes`, the script | What this means | To do it differently |
+|---|---|---|
+| Does not ask "Continue?" | It prints the plan and starts to make changes at once. You cannot check the tenant, the subscription, and the permissions first | Run the same command with `-DryRun` added first. A dry run makes no change |
+| Gives the app Graph `Mail.Send` for every mailbox | Code that runs as the monitor app can send email as any user of the tenant. The install needs no Exchange Online module and no Exchange Online sign-in | `-MailSendScope mailbox`: only the alert mailbox. This adds an Exchange Online sign-in ([How the monitor sends email](#how-the-monitor-sends-email)) |
+| Gives the app the response permissions | The app can revoke sessions, block sign-in, and turn off inbox rules. The monitor does not do these things until you turn the responses on in the management UI | `-ResponsePermissions no` |
+| Installs a missing Azure CLI, and upgrades one older than 2.60 | It changes software on this computer (Windows: winget. macOS: Homebrew) | Install the Azure CLI before you start |
+| Uses the region `eastus` | The Azure resources are in East US | `-Location <region>` |
+| Uses the current subscription of the Azure CLI | If you have more than one subscription, check that it is the correct one: `az account show` | `-SubscriptionId <ID>` |
+| Does not wait for the first monitor run | The self-test does not run, and the script does not offer the test emails | Run `./install.ps1 -Verify` about 10 minutes later |
+
+The script still needs you in these cases:
+
+- If the Azure CLI is not signed in, the browser opens for the Azure sign-in.
+- If the Azure sign-in is expired, the script stops and shows the `az login` command.
+- On Windows, an install of the Azure CLI can ask for administrator permission.
+
+### Install with questions
+
 ```powershell
 git clone https://github.com/Adversis/m365-ato-monitor.git
 cd m365-ato-monitor
 ./install.ps1 -AdminEmail security@contoso.com -Location eastus
 ```
 
+If the Azure CLI is missing or too old, the script first asks to install or upgrade it. See [The Azure CLI](#the-azure-cli).
+
 The script uses your Azure CLI sign-in or opens a browser to sign in. To select a different tenant, pass `-Tenant <domain>`.
 
-1. Review the tenant, subscription, alert mailbox, and permissions in the plan.
-2. Answer the **Continue?** prompt.
-3. With the default mailbox scope, open the Exchange Online sign-in URL that the installer prints. Enter the code. Use an account in the tenant shown in the plan.
+1. Answer the questions: the region, the alert mailbox, how the monitor sends email, and the response permissions. The installer does not ask for a value that you give as a parameter.
+2. Review the tenant, subscription, alert mailbox, and permissions in the plan.
+3. Answer the **Continue?** prompt.
+4. If you chose the alert mailbox only, open the Exchange Online sign-in URL that the installer prints. Enter the code. Use an account in the tenant shown in the plan.
+
+#### How the monitor sends email
+
+On a first install, the installer asks how the monitor can send email:
+
+| Answer | Parameter | Result |
+|---|---|---|
+| `1`, or Enter | `-MailSendScope tenant` | Graph `Mail.Send`: the app can send as every mailbox in the tenant. There is no other sign-in |
+| `2` | `-MailSendScope mailbox` | The app can send only as the alert mailbox. This needs one more sign-in during the install: Exchange Online, with a URL and a code (a device code). You need Exchange Administrator or Global Administrator. A Conditional Access policy can block a device code sign-in. The monitor sends a "Device code sign-in" alert for this sign-in. That alert is expected |
+
+To install with no Exchange Online module and no Exchange Online sign-in, use answer 1 or `-MailSendScope tenant`. If the Exchange Online step is in progress, press Ctrl+C. Then run the script again with `-MailSendScope tenant`.
+
+With `-MailSendScope` or `-Yes`, the installer does not ask. With `-Yes` alone, it uses `tenant`. A rerun keeps the choice. To limit Mail.Send later, run `./install.ps1 -MailSendScope mailbox` ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)).
 
 Automatic response starts off. If a step fails, follow the `Fix` message. Then run the same command again. The script reuses existing resources and keeps management UI settings.
 
@@ -125,7 +236,7 @@ Automatic response starts off. If a step fails, follow the `Fix` message. Then r
 | `-SubscriptionId` | The current `az` subscription | The Azure subscription |
 | `-Tenant` | The tenant of the current `az` sign-in | A domain of the tenant, or its tenant ID. For a second tenant ([Install in another tenant](#install-in-another-tenant)). `-Update`, `-Verify`, and `-Uninstall` take it too |
 | `-ResponsePermissions` | `ask` | `yes`, `no`, or `ask`. With `ask`, a rerun keeps the earlier choice. `no` removes the permissions |
-| `-MailSendScope` | `mailbox` | `mailbox`: the app can send only as the alert mailbox, through the Exchange Online group `<name>-senders`. Needs the module ExchangeOnlineManagement (installed if missing) and an Exchange Online sign-in. `tenant`: Graph `Mail.Send` for every mailbox ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). A rerun keeps the earlier choice |
+| `-MailSendScope` | Asks (`tenant`) | `tenant`: Graph `Mail.Send` for every mailbox, no other sign-in. `mailbox`: the app can send only as the alert mailbox, through the Exchange Online group `<name>-senders`. This choice needs the ExchangeOnlineManagement module and an Exchange Online sign-in with a device code ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). The script installs the module if it is missing. A rerun keeps the earlier choice |
 | `-UiAdmins` | (none) | More users who get the Monitor.Admin role, for example `-UiAdmins sam@contoso.com,alex@contoso.com`. You get it automatically |
 | `-DryRun` | | Show each change. Make no change |
 | `-Yes` | | Ask no questions. With `-Uninstall`, delete with no confirmation |
@@ -154,7 +265,7 @@ Each tenant gets its own installation, in an Azure subscription of that tenant. 
 1. If the Azure CLI is not signed in to that tenant, the browser opens. Sign in with an account of that tenant: Owner of a subscription there, and Global Administrator.
 2. The script selects the subscription of that tenant. If there is more than one, it asks (with `-Yes`, give `-SubscriptionId`).
 3. Check the tenant name in the plan before you answer "Continue?".
-4. For the Exchange Online sign-in, the script shows a URL and a code. Open the URL in any browser (also on another computer). Enter the code. Sign in with an account of the same tenant. If the browser picks another account, use a private browser window. The monitor sends a "Device code sign-in" alert for this sign-in. This alert is expected. If the sign-in goes to another tenant, the script stops before any Exchange change.
+4. With `-MailSendScope mailbox`: for the Exchange Online sign-in, the script shows a URL and a code. Open the URL in any browser (also on another computer). Enter the code. Sign in with an account of the same tenant. If the browser picks another account, use a private browser window. The monitor sends a "Device code sign-in" alert for this sign-in. This alert is expected. If the sign-in goes to another tenant, the script stops before any Exchange change.
 5. The alert subjects start with the organization name: `[M365 Alert][Fabrikam]`.
 6. At the end, the Azure CLI goes back to the subscription that you used before.
 
@@ -289,12 +400,17 @@ The response settings need the response permissions (`-ResponsePermissions yes`)
 | `Signed in as` shows the wrong account, tenant, or subscription | The Azure CLI is signed in elsewhere | Use `-Tenant <domain>`, or `-SubscriptionId` |
 | `<address> is not in the tenant that the Azure CLI is signed in to` | The alert mailbox is in another tenant | To monitor that tenant: the `Fix:` command with `-Tenant`. For an outside address: use a mailbox of this tenant, and add the outside address as an extra recipient |
 | `... has no user or shared mailbox <address>` | The address is a group, a contact, or unused | Use a licensed or shared mailbox of the tenant |
+| `<address> has no mailbox: the account has no email address and no Exchange Online license` | The alert mailbox is an account with no mailbox, often an admin account with no license | Use a licensed mailbox, or [create a shared mailbox](#create-a-shared-mailbox) (free). Give it with `-AdminEmail` |
 | `The tenant has more than one subscription.` | `-Yes` cannot ask | Add `-SubscriptionId` with one of the listed subscriptions |
 | `The Exchange Online sign-in went to another tenant` | The browser used another account | Run the script again. Open the URL in a private window and sign in with an account of the tenant in the plan |
 | `Exchange Online sign-in failed` with `AADSTS53003` or "blocked" | Conditional Access blocks the device code sign-in | Use `-MailSendScope tenant`. Or allow the device code flow for your admin account for this step |
 | `No Microsoft 365 tenant has the domain '<domain>'.` | `-Tenant` has a domain that no tenant has verified | Use a verified domain (for example `<name>.onmicrosoft.com`) or the tenant ID |
 | `The Azure sign-in has expired`, `AADSTS700082`, `does not exist in MSAL token cache` | 90 days without use | The script signs in again. With `-Yes`: `az login --tenant <tenant ID>`, then run the script again |
-| `The Azure CLI (az) is not installed.`, `Azure CLI <version> is too old.` | No Azure CLI, or older than 2.60 | Install it ([Tools](#tools)), or `az upgrade` |
+| `cannot be run because it contained a "#requires" statement for Windows PowerShell 7.2` | You started the script in Windows PowerShell 5.1 | `winget install --id Microsoft.PowerShell --source winget`. Open a new PowerShell 7 window (`pwsh`). Run the script there. See [PowerShell 7 on Windows](#powershell-7-on-windows) |
+| `The Azure CLI (az) is not installed.`, `Azure CLI <version> is too old.` | No Azure CLI, or older than 2.60. You answered no, or the script cannot install it on this computer, or it is a dry run | Run the script again and answer `y`. Or use the command in the `Fix:` line. See [The Azure CLI](#the-azure-cli) |
+| `The Azure CLI did not install` | winget or Homebrew failed, for example no administrator permission or no network | Read the message of winget or Homebrew above the error. Or install the Azure CLI yourself ([Tools](#tools)) |
+| `The Azure CLI is installed, but this PowerShell window does not find it.` | The open window has the old `PATH` | Close the window. Open a new PowerShell 7 window. Run the script again |
+| `Azure did not register these resource providers in 15 minutes` | Azure is slow to register a resource provider in a new subscription | Wait some minutes. Run the script again. The registration continues in Azure |
 | macOS: `pwsh: command not found` after `brew install --cask powershell@preview` | The preview installs as `pwsh-preview` | `brew uninstall --cask powershell@preview`, then `brew install powershell` |
 | `Azure sign-in failed.`, "No subscriptions found" | No Azure subscription in this tenant | [Get an Azure subscription](#get-an-azure-subscription) |
 | "Free trial subscription is not supported for Flex Consumption" | A free trial | Upgrade it to pay-as-you-go ([Get an Azure subscription](#get-an-azure-subscription)). If the error stays after 24 hours, open an Azure support request |

@@ -14,7 +14,7 @@ M365 ATO Monitor is an Azure Function (Python 3.12, Flex Consumption plan). Ever
    - `az` writes.
    - The scripts in `scripts/` (`live-test.ps1` changes a test mailbox), except `errors.ps1`, which only reads Application Insights.
 
-   `install.ps1` with `-MailSendScope mailbox` (the default) also changes Exchange Online. It makes a group, a management scope, and a role assignment. The management UI actions Revoke sessions, Block sign-in, Unblock sign-in, and Turn off or Turn on a rule also change the tenant. Read-only commands need no confirmation: `az account show`, `./install.ps1 -DryRun`, `./install.ps1 -Verify`, `./install.ps1 -List`, `make verify`, `./scripts/errors.ps1`. `./install.ps1 -Verify -SendTestAlerts` sends one email for each alert type. Before you run it, tell the person.
+   `install.ps1` with `-MailSendScope mailbox` also changes Exchange Online. It makes a group, a management scope, and a role assignment. The management UI actions Revoke sessions, Block sign-in, Unblock sign-in, and Turn off or Turn on a rule also change the tenant. Read-only commands need no confirmation: `az account show`, `./install.ps1 -DryRun`, `./install.ps1 -Verify`, `./install.ps1 -List`, `make verify`, `./scripts/errors.ps1`. `./install.ps1 -Verify -SendTestAlerts` sends one email for each alert type. Before you run it, tell the person.
 2. **Never show or commit secrets.** Do not print, paste, or commit: `function/local.settings.json`, function keys (`az functionapp keys list`), or the proxycheck.io key. Do not print the Function App settings with their values. List the names only (`az functionapp config appsettings list ... --query "[].name"`). Do not take the proxycheck.io key in chat. The person enters it in the management UI. `function/local.settings.json` is in `.gitignore`. Keep it there.
 3. **Do not destroy.** Run `./install.ps1 -Uninstall`, `make uninstall`, `az group delete`, or `az ad app delete` only when the person asks for it in this conversation. `./install.ps1 -Uninstall -Yes` deletes with no confirmation.
 4. **Do not weaken detection on your own.** These items change what the person sees or what happens to accounts:
@@ -27,7 +27,9 @@ M365 ATO Monitor is an Azure Function (Python 3.12, Flex Consumption plan). Ever
    - The automatic response (`ANOMALY_ACTION`, `COMPROMISE_ACTION`, `AUTO_DISABLE_INBOX_RULES`).
 
    Change them only on request. When you change one, say what the change hides. The management UI actions Revoke sessions, Block sign-in, Unblock sign-in, and Turn off or Turn on a rule change the tenant. Rule 1 applies to them.
-5. **Interactive scripts.** `install.ps1` asks questions: the region, the alert mailbox, the response permissions, "Continue?", and for `-Uninstall` the resource group name. If your shell cannot answer prompts, run `./install.ps1 -DryRun -Yes` with all parameters (read only). Show the plan to the person. After the person agrees, run the same command without `-DryRun`. Or ask the person to run the script in their own terminal and paste the output to you. From bash or zsh, start it with `pwsh ./install.ps1`.
+5. **Interactive scripts.** `install.ps1` asks questions: the region, the alert mailbox, the Mail.Send scope (a first install), the response permissions, "Continue?", and for `-Uninstall` the resource group name. If your shell cannot answer prompts, run `./install.ps1 -DryRun -Yes` with all parameters (read only). Show the plan to the person. After the person agrees, run the same command without `-DryRun`. Or ask the person to run the script in their own terminal and paste the output to you. From bash or zsh, start it with `pwsh ./install.ps1`.
+
+   If the Azure CLI is missing or older than 2.60, `install.ps1` (also with `-Verify`, `-Update`, `-UpdateAll`, and `-Uninstall`) asks one more question: install it (winget on Windows, Homebrew on macOS) or upgrade it (`az upgrade`). This changes software on the person's computer. With `-Yes`, the script does not ask. Tell the person before you run it with `-Yes` on a computer with no Azure CLI. With `-DryRun`, the script does not install or upgrade. It shows the command and stops.
 6. **Commercial cloud only.** GCC, GCC High, DoD, and China clouds are not supported. If the tenant is in one of them, say so.
 
 ## Repository map
@@ -70,16 +72,16 @@ M365 ATO Monitor is an Azure Function (Python 3.12, Flex Consumption plan). Ever
 
 | Check | Command or place | Expected |
 |---|---|---|
-| PowerShell | `pwsh --version` | 7.2 or later. Windows PowerShell 5.1 is not enough. Windows: `winget install --id Microsoft.PowerShell --source winget`. macOS: `brew install powershell` (not `--cask`) |
-| Azure CLI | `az version` | `azure-cli` 2.60 or later. Windows: `winget install --id Microsoft.AzureCLI --source winget`. macOS: `brew install azure-cli`. Older version: `az upgrade` |
+| PowerShell | `pwsh --version` | 7.2 or later. Windows PowerShell 5.1 is not enough, and PowerShell 7 does not replace it. Windows: `winget install --id Microsoft.PowerShell --source winget`, then a new PowerShell 7 window (`pwsh`). An older PowerShell 7: `winget upgrade --id Microsoft.PowerShell --source winget`. macOS: `brew install powershell` (not `--cask`) |
+| Azure CLI | `az version` | `azure-cli` 2.60 or later. `install.ps1` asks to install it when it is missing (Windows: winget. macOS: Homebrew) and to upgrade it when it is too old (rule 5). By hand: Windows: `winget install --id Microsoft.AzureCLI --source winget`. macOS: `brew install azure-cli`. Older version: `az upgrade` |
 | Azure Cloud Shell (option) | https://shell.azure.com, PowerShell | Has PowerShell 7 and the Azure CLI, and is signed in. If the person cannot install tools, use it |
 | Python | `python3 --version` | 3.12, only for local tests (`make setup`, `make test`). Not necessary to install |
 | Azure subscription | `az account list --query "[].{name:name, tenant:tenantId, state:state}" -o table` | An `Enabled` subscription in the Microsoft 365 tenant, with the Owner role. None, a free trial, a CSP subscription, or another tenant: follow [Get an Azure subscription](docs/GETTING_STARTED.md#get-an-azure-subscription). The person does it in the portal. One option is a pay-as-you-go sign-up with a card. If the organization has a Microsoft Customer Agreement, the other option is "Create a subscription" on its billing profile (Plan: Microsoft Azure Plan) |
 | Azure region | `az functionapp list-flexconsumption-locations --query "[].name" -o tsv` | The region is in the list (Flex Consumption) |
 | Subscription role | Azure Portal > Subscriptions > Access control | Owner, or Contributor + User Access Administrator |
-| Entra ID role | Entra admin center > Roles | Global Administrator. Or Privileged Role Administrator plus Exchange Administrator (the default `-MailSendScope mailbox` signs in to Exchange Online). Or Privileged Role Administrator alone with `-MailSendScope tenant`. Application Administrator cannot grant the Graph application permissions. The script grants admin consent itself |
+| Entra ID role | Entra admin center > Roles | Global Administrator. Or Privileged Role Administrator alone with the default `-MailSendScope tenant`. Or Privileged Role Administrator plus Exchange Administrator with `-MailSendScope mailbox` (it signs in to Exchange Online). Application Administrator cannot grant the Graph application permissions. The script grants admin consent itself |
 | Unified audit logging | Exchange Online PowerShell: `Get-AdminAuditLogConfig \| Format-List UnifiedAuditLogIngestionEnabled` | `True`. Off by default with Business Basic, Standard, and Premium licenses, and in enterprise trial tenants. If `False`: Microsoft Purview > Audit > Start recording user and admin activity |
-| Alert mailbox | Microsoft 365 admin center | A licensed mailbox, or a shared mailbox (free, no license). It sends and receives the alerts. To read the alerts of a shared mailbox, add the person's own address in Settings > Email > Extra recipients |
+| Alert mailbox | Microsoft 365 admin center | A licensed mailbox, or a shared mailbox (free, no license). It sends and receives the alerts. The account that runs `install.ps1` needs no mailbox, but an admin account with no mailbox cannot be the alert mailbox. `install.ps1` offers the person's own account as the default only if it has an email address. If the alert mailbox has no email address, no proxy address, and no Exchange Online license, it stops before any change. To make a shared mailbox: [Create a shared mailbox](docs/GETTING_STARTED.md#create-a-shared-mailbox). To read the alerts of a shared mailbox, add the person's own address in Settings > Email > Extra recipients |
 | proxycheck.io key | https://proxycheck.io/dashboard/ | Optional. Free: 1,000 queries per day (100 without a key). The person enters it in the management UI after the install |
 
 Not necessary: Azure Functions Core Tools, and Python (only for local tests).
@@ -92,7 +94,7 @@ The person runs it in PowerShell 7:
 ./install.ps1 -AdminEmail security@contoso.com -Location eastus
 ```
 
-The script prints 9 numbered steps (`[n/9]`). In step 2 it shows the plan (resource group, Function App, alert mailbox, Mail.Send scope, Graph roles) and asks "Continue?". If a step fails, it prints `ERROR` and `Fix`. After the fix, run it again. Each step checks what exists and continues. At the end, it prints the management UI URL and the next steps. Without `-Yes`, it then waits up to 10 minutes for the first monitor run (the audit subscriptions start). Then it runs the self-test and asks whether to send test emails. With `-Yes`, it does not wait or ask. In that case, run `./install.ps1 -Verify` about 10 minutes later.
+The script prints 9 numbered steps (`[n/9]`). In step 2 it asks for the values that are not given (on a first install also the Mail.Send scope). Then it shows the plan (resource group, Function App, alert mailbox, Mail.Send scope, Graph roles) and asks "Continue?". If a step fails, it prints `ERROR` and `Fix`. After the fix, run it again. Each step checks what exists and continues. At the end, it prints the management UI URL and the next steps. Without `-Yes`, it then waits up to 10 minutes for the first monitor run (the audit subscriptions start). Then it runs the self-test and asks whether to send test emails. With `-Yes`, it does not wait or ask. In that case, run `./install.ps1 -Verify` about 10 minutes later.
 
 An assistant runs it in two calls:
 
@@ -108,8 +110,10 @@ Before the preview, ask the person for:
 - The alert mailbox and the region.
 - The response permissions. `yes` grants them now. The actions stay off until the person turns them on in the management UI. `no` gives email only.
 - The Mail.Send scope. See [Limit Mail.Send](docs/HOW_TO.md#limit-mailsend-to-the-alert-mailbox).
-  - `-MailSendScope mailbox` (default): the alert mailbox only, through the Exchange group `<name>-senders`. For the Exchange Online sign-in, the script shows a URL and a code. The person opens the URL in any browser, also on another computer. This works in SSH and Cloud Shell. The monitor sends a "Device code sign-in" alert for that sign-in. This alert is expected.
-  - `tenant`: Graph `Mail.Send` for every mailbox.
+  - `-MailSendScope tenant` (default): Graph `Mail.Send` for every mailbox. There is no other sign-in. Code that runs as the app can send mail as any user.
+  - `mailbox`: the alert mailbox only, through the Exchange group `<name>-senders`. The person needs Exchange Administrator or Global Administrator. For the Exchange Online sign-in, the script shows a URL and a code (a device code). The person opens the URL in any browser, also on another computer. This works in SSH and Cloud Shell. The monitor sends a "Device code sign-in" alert for that sign-in. This alert is expected.
+
+  On a first install, the script asks this question. With `-MailSendScope` or `-Yes`, it does not ask. With `-Yes` alone, it uses `tenant`. Tell the person both options before the install. Then pass the choice with `-MailSendScope`.
 - Other management UI admins: `-UiAdmins sam@contoso.com`. The person who runs the script gets the role automatically.
 
 For a second tenant (an MSP or a fractional CISO with more than one customer), add `-Tenant <customer domain>`. The script then signs in to that tenant and selects its subscription. At the end, it sets the Azure CLI back. Each install is saved in `~/.m365-ato-monitor/tenants.json`. `./install.ps1 -List` shows them. `./install.ps1 -UpdateAll` updates each (rule 1: it changes each tenant). With `-Yes`, the script does not open a sign-in for a new tenant. The person runs `az login --tenant <domain>` first. The alert mailbox must be a mailbox of the tenant. If it is not, the script stops before any change. If `az account show` shows the wrong subscription, use `-SubscriptionId`. `-Name` sets the base name of all resources (default `m365-ato-monitor`). Use the same `-Name` in each later command.
@@ -144,9 +148,14 @@ Ask the person whether they want a tenant name in subjects (they manage more tha
 | `The Exchange Online sign-in went to another tenant` | The browser used an account of another tenant | The person runs the script again. The person opens the URL in a private browser window, with an account of the tenant in the plan |
 | `Exchange Online sign-in failed` with `AADSTS53003` or "blocked" | Conditional Access blocks the device code sign-in | Use `-MailSendScope tenant`. Or allow the device code flow for that admin account for this step (the person decides) |
 | A "Device code sign-in" alert for the admin at the time of `install.ps1` | The Exchange Online sign-in of `-MailSendScope mailbox` uses a device code | Expected. Confirm the time and the account with the person who ran the script |
+| `<address> has no mailbox: the account has no email address and no Exchange Online license` | The alert mailbox is an account with no mailbox, often the admin account of the person who installs | Ask the person for a licensed mailbox or a shared mailbox (free): [Create a shared mailbox](docs/GETTING_STARTED.md#create-a-shared-mailbox). Pass it with `-AdminEmail` |
 | `The tenant has more than one subscription.` (with `-Yes`) | The script cannot ask | Ask the person which one. Then pass `-SubscriptionId` |
 | `The Azure sign-in has expired`, `AADSTS700082`, or `does not exist in MSAL token cache` | The Azure CLI sign-in expired (90 days without use) | Without `-Yes`, the script opens the browser to sign in again. With `-Yes`, the person runs `az login --tenant <tenant ID>`, then the script again. `az logout` is not necessary |
-| `Azure CLI <version> is too old` | Azure CLI older than 2.60 | `az upgrade` |
+| `cannot be run because it contained a "#requires" statement for Windows PowerShell 7.2` | The person started the script in Windows PowerShell 5.1 | The person runs `winget install --id Microsoft.PowerShell --source winget`. Then the person opens a new PowerShell 7 window (`pwsh`) and runs the script there |
+| `The Azure CLI (az) is not installed.` | No Azure CLI. The person answered no, or the computer has no winget or Homebrew (also Linux), or it is a dry run | Run the script again and answer `y`. Or use the command in the `Fix:` line |
+| `Azure CLI <version> is too old` | Azure CLI older than 2.60. The person answered no to the upgrade, or it is a dry run | Run the script again and answer `y`. Or `az upgrade` |
+| `The Azure CLI is installed, but this PowerShell window does not find it.` | The open window has the old `PATH` | The person opens a new PowerShell 7 window and runs the script again |
+| `Azure did not register these resource providers in 15 minutes` | Azure is slow to register a resource provider in a new subscription | Wait some minutes. Run the script again. The registration continues in Azure |
 | `Azure sign-in failed.`, or "No subscriptions found" | No Azure subscription in the tenant | [Get an Azure subscription](docs/GETTING_STARTED.md#get-an-azure-subscription) |
 | "Free trial subscription is not supported for Flex Consumption" | A free trial subscription | Upgrade it to pay-as-you-go. Run the script again |
 | `Region '<name>' does not offer Flex Consumption.` | No Flex Consumption in that region | Use a region from the `Fix:` line |
@@ -182,7 +191,7 @@ More: [Getting Started > Troubleshooting](docs/GETTING_STARTED.md#6-troubleshoot
 | See everything one user did (sign-ins, mail reads and sends, rules, changes) for 7 to 180 days | Management UI > Users > the user > Audit log. The search takes 5 to 40 minutes, sometimes longer |
 | Run the onboarding scan again | Management UI > Overview > Tools |
 | Graph permissions for the response actions | `./install.ps1 -ResponsePermissions yes` or `no` (rule 1). `no` removes the roles |
-| Mail.Send for the alert mailbox only (default for a new install) | `./install.ps1 -MailSendScope mailbox` on an existing install (rule 1). See [How-To](docs/HOW_TO.md#limit-mailsend-to-the-alert-mailbox) |
+| Mail.Send for the alert mailbox only | `./install.ps1 -MailSendScope mailbox`, on a new or an existing install (rule 1). The default is `tenant`. See [How-To](docs/HOW_TO.md#limit-mailsend-to-the-alert-mailbox) |
 | Change the alert mailbox | With the mailbox scope: the person adds the new mailbox to the group `<name>-senders` (Microsoft 365 admin center > Teams & groups). Then the person waits up to 2 hours and changes it in Management UI > Settings > Email |
 | Management UI admins | Management UI > Settings > Management UI access: user names, or directory roles (Global Administrator and others). Or the Monitor.Admin role: `./install.ps1 -UiAdmins <upn>`, or Entra admin center > Enterprise applications > `<name>-admin-ui` > Users and groups. Give access only on request |
 | Repair the Azure resources or the app registrations | `./install.ps1` (rerun; rule 1) |
@@ -265,7 +274,7 @@ Use the field names from a real record (Microsoft Purview > Audit > export) or f
 - Permissions:
   - `ActivityFeed.Read` (Office 365 Management APIs).
   - Graph application roles, always: `User.ReadBasic.All`, `MailboxSettings.Read`, `AuditLogsQuery.Read.All`, `RoleManagement.Read.Directory` (directory roles for management UI access), and `Application.Read.All` (which tenant owns an acting app).
-  - `Mail.Send` only with `-MailSendScope tenant`. With `mailbox` (the default), Exchange Online RBAC for Applications grants "Application Mail.Send" for the members of the group `<name>-senders`.
+  - `Mail.Send` with `-MailSendScope tenant` (the default). With `mailbox`, the app has no Graph `Mail.Send`: Exchange Online RBAC for Applications grants "Application Mail.Send" for the members of the group `<name>-senders`.
   - With the response permissions (the script asks, and the default is yes): `User.RevokeSessions.All`, `User.EnableDisableAccount.All`, `User.Read.All`, and `MailboxSettings.ReadWrite` (replaces `MailboxSettings.Read`). The responses stay off until they are turned on in the management UI.
   - Azure RBAC for the monitor app: Monitoring Reader on Application Insights and Monitoring Contributor on the action group.
   - Azure RBAC for the managed identity: Storage Blob Data Owner and Storage Table Data Contributor on the storage account, and Monitoring Metrics Publisher on Application Insights.

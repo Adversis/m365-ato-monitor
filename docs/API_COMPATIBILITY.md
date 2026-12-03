@@ -93,7 +93,7 @@ Used to send email, to read inbox rules, and to search the audit log ([below](#m
 | Permissions | Always `User.ReadBasic.All`, `MailboxSettings.Read`, `AuditLogsQuery.Read.All`, `RoleManagement.Read.Directory` (directory roles for management UI access: `GET /roleManagement/directory/roleAssignments`), and `Application.Read.All` (the tenant that owns an acting app: `GET /servicePrincipals/{id}?$select=appOwnerOrganizationId`); `Mail.Send` only with `-MailSendScope tenant`; with the response permissions `User.RevokeSessions.All`, `User.EnableDisableAccount.All`, `User.Read.All`, and `MailboxSettings.ReadWrite` (replaces `MailboxSettings.Read`). All Application |
 | Token scope | `https://graph.microsoft.com/.default` |
 
-Graph `Mail.Send` (Application) can send as any mailbox. The default (`-MailSendScope mailbox`) uses Exchange RBAC for Applications instead: [How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox).
+Graph `Mail.Send` (Application) can send as any mailbox. This is the default (`-MailSendScope tenant`). `-MailSendScope mailbox` uses Exchange RBAC for Applications instead: [How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox).
 
 ## Microsoft Graph audit log search
 
