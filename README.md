@@ -85,7 +85,7 @@ Run one installation per tenant. Use `-Tenant <domain>` to select it. Use `-List
 
 ## After installation
 
-Run `./install.ps1 -Verify` to check the setup and run the detector self-test. Add `-SendTestAlerts` to send a test email for each alert type. See [what to expect after installation](docs/GETTING_STARTED.md#4-after-installation).
+Run `./install.ps1 -Verify` to check the setup and run the detector self-test. It ends with five readiness lines. Add `-SendTestEmail` to send one test email, or `-SendTestAlerts` to send a test email for each alert type. See [what to expect after installation](docs/GETTING_STARTED.md#4-after-installation).
 
 ## Automatic response
 

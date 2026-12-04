@@ -4,6 +4,10 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
+- `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
+- `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.
+- The installer shows the `-Verify` command with the subscription ID. The command finds the installation from a new session, for example in Azure Cloud Shell.
 - If the Azure CLI is missing, `install.ps1` asks to install it (winget on Windows, Homebrew on macOS). If the Azure CLI is older than 2.60, it asks to run `az upgrade`. With `-Yes` it does not ask. With `-DryRun` it shows the command and stops.
 - `install.ps1` registers the Azure resource providers at the same time. In a new subscription, the wait is the time of the slowest registration, not the sum of all five.
 - The install instructions start with the PowerShell 7 install on Windows (winget).

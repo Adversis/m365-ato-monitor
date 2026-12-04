@@ -186,7 +186,7 @@ cd m365-ato-monitor
 | Installs a missing Azure CLI, and upgrades one older than 2.60 | It changes software on this computer (Windows: winget. macOS: Homebrew) | Install the Azure CLI before you start |
 | Uses the region `eastus` | The Azure resources are in East US | `-Location <region>` |
 | Uses the current subscription of the Azure CLI | If you have more than one subscription, check that it is the correct one: `az account show` | `-SubscriptionId <ID>` |
-| Does not wait for the first monitor run | The self-test does not run, and the script does not offer the test emails | Run `./install.ps1 -Verify` about 10 minutes later |
+| Does not wait for the first monitor run | The self-test does not run, and the script does not offer the test email. The readiness shows these lines as not checked | Run `./install.ps1 -Verify` about 10 minutes later |
 
 The script still needs you in these cases:
 
@@ -246,7 +246,8 @@ Automatic response starts off. If a step fails, follow the `Fix` message. Then r
 | Command | Make target | Function |
 |---|---|---|
 | `./install.ps1 -Update` | `make deploy` | Deploy the code of this folder and repair the setup. Keeps all settings |
-| `./install.ps1 -Verify` | `make verify` | Show `/api/status`, and run each detector on a synthetic record. No email |
+| `./install.ps1 -Verify` | `make verify` | Show `/api/status`, run each detector on a synthetic record, and show the [readiness](#check-the-status). No email. The exit code is 1 if a readiness line failed |
+| `./install.ps1 -Verify -SendTestEmail` | `make verify ARGS=-SendTestEmail` | Also send one `[SELF-TEST]` email to the alert mailbox |
 | `./install.ps1 -Verify -SendTestAlerts` | `make verify ARGS=-SendTestAlerts` | Also send one `[SELF-TEST]` email for each alert type |
 | `./install.ps1 -Uninstall` | `make uninstall` | Delete the resource group and both app registrations ([section 7](#7-remove-the-monitor)) |
 | `./install.ps1 -List` | | Show the installations on this computer |
@@ -283,7 +284,31 @@ Run `./install.ps1 -Verify` to check the service and run the detector self-test.
 
 The first monitor run starts the audit subscriptions. Until then, `o365_api_*` can show `AF20022` or `AF20023`. A result of `0 content blobs` is normal while Microsoft prepares the first content.
 
-Without `-Yes`, the installer waits up to 10 minutes for the first run. Press Ctrl+C to stop the wait after deployment. After the first run, the installer runs the self-test and offers to send test emails.
+Without `-Yes`, the installer waits up to 10 minutes for the first run. Press Ctrl+C to stop the wait after deployment. After the first run, the installer runs the self-test and offers to send one test email.
+
+The installer and `./install.ps1 -Verify` end with five readiness lines and a result. A line is `ready` only if a check showed it.
+
+| Line | `ready` means |
+|---|---|
+| Infrastructure | The Function App answers and reads its storage |
+| Authorization | The app gets its tokens for the audit log and for Microsoft Graph. With Mail.Send for the alert mailbox only, the app also has no Graph `Mail.Send` for every mailbox |
+| Monitor | The audit log answers, and one monitor run is complete |
+| Detection self-test | Each alert type was detected on a synthetic record (`passed`) |
+| Email | Never `ready`. `submitted` means that Microsoft Graph accepted one test email. The script cannot see the mailbox: check that the email arrived |
+
+The other words:
+
+- `pending`: wait, then run the command again. Examples: the audit subscriptions are not started, or Exchange did not apply a new Mail.Send permission yet (30 minutes to 2 hours).
+- `not verified`, `not run`, `not tested`: the check did not run. This is not a failure, and it is not `ready`.
+- `failed`: the line shows the reason. With `-Verify`, the exit code is 1.
+
+The result is `Ready` only if no line is failed, pending, or not checked. A completed deployment alone does not give this result.
+
+The installer also shows the command that checks the installation later. It has the subscription ID, so it also works from a new Azure Cloud Shell session, which keeps no files:
+
+```powershell
+./install.ps1 -Verify -SubscriptionId <subscription ID>
+```
 
 ### Open the management UI
 

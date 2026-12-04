@@ -1534,7 +1534,13 @@ Describe 'After the install' {
         $script:Broken = [pscustomobject]@{ status = 'unhealthy'; checks = [pscustomobject]@{
             graph_api_token = 'FAILED: no consent' } }
     }
-    BeforeEach { Mock Start-Sleep {}; $DryRun = $false }
+    BeforeEach {
+        Mock Start-Sleep {}; $DryRun = $false
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        Mock Invoke-SelfTest { [pscustomobject]@{ Ran = $true; Detected = $true; EmailSent = $null } }
+        Mock Send-TestEmail { $true }
+    }
 
     It 'knows when the audit subscriptions are not started' {
         Test-FeedStarting $script:Pending | Should -BeTrue
@@ -1556,43 +1562,289 @@ Describe 'After the install' {
         Should -Invoke Get-Status -Times 0 -Exactly
     }
 
-    It 'tests the detections, then asks before it sends test emails' {
+    It 'tests the detections, then asks before it sends one test email' {
         $Yes = $false
         Mock Wait-AuditFeed { $script:Healthy }
-        Mock Invoke-SelfTest { $true }
         Mock Read-Host { 'y' }
         Complete-Install $script:Pending 'security@contoso.com'
-        Should -Invoke Read-Host -Times 1 -Exactly
+        Should -Invoke Read-Host -Times 1 -Exactly -ParameterFilter { "$Prompt" -like 'Send one test email to security@contoso.com now?*' }
         Should -Invoke Invoke-SelfTest -Times 1 -Exactly -ParameterFilter { -not $Send }
-        Should -Invoke Invoke-SelfTest -Times 1 -Exactly -ParameterFilter { $Send }
+        Should -Invoke Invoke-SelfTest -Times 0 -Exactly -ParameterFilter { $Send }
+        Should -Invoke Send-TestEmail -Times 1 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Email\s+submitted'
     }
 
     It 'sends no email when the answer is no' {
         $Yes = $false
         Mock Wait-AuditFeed { $script:Healthy }
-        Mock Invoke-SelfTest { $true }
         Mock Read-Host { '' }
         Complete-Install $script:Healthy 'security@contoso.com'
-        Should -Invoke Invoke-SelfTest -Times 0 -Exactly -ParameterFilter { $Send }
+        Should -Invoke Send-TestEmail -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Email\s+not tested'
     }
 
-    It 'does not offer test emails when a check fails' {
+    It 'does not offer a test email when a check fails' {
         $Yes = $false
         Mock Wait-AuditFeed { $script:Broken }
-        Mock Invoke-SelfTest { $true }
         Mock Read-Host { 'y' }
         Complete-Install $script:Broken 'security@contoso.com'
         Should -Invoke Read-Host -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Result: Not ready'
     }
 
-    It 'does not wait or ask with -Yes' {
+    It 'does not offer a test email right after a new Exchange Mail.Send scope' {
+        $Yes = $false
+        $script:MailScopeNew = $true
+        try {
+            Mock Wait-AuditFeed { $script:Healthy }
+            Mock Read-Host { 'y' }
+            Complete-Install $script:Healthy 'security@contoso.com'
+        } finally { $script:MailScopeNew = $false }
+        Should -Invoke Read-Host -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Email\s+pending\s+Exchange applies a new Mail\.Send permission'
+    }
+
+    It 'does not wait or ask with -Yes, and does not call the self-test passed' {
         $Yes = $true
         Mock Wait-AuditFeed { $script:Healthy }
-        Mock Invoke-SelfTest { $true }
         Mock Read-Host { 'y' }
         Complete-Install $script:Pending 'security@contoso.com'
         Should -Invoke Wait-AuditFeed -Times 0 -Exactly
         Should -Invoke Read-Host -Times 0 -Exactly
+        Should -Invoke Invoke-SelfTest -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Detection self-test\s+not run'
+    }
+
+    It 'shows the readiness as pending when the new Function App does not answer yet' {
+        $Yes = $false
+        Mock Read-Host { 'y' }
+        Complete-Install $null 'security@contoso.com'
+        Should -Invoke Invoke-SelfTest -Times 0 -Exactly
+        ($global:Said -join "`n") | Should -Match 'Infrastructure\s+pending'
+        ($global:Said -join "`n") | Should -Match 'Result: Configuration complete\. Verification pending\.'
+    }
+}
+
+Describe 'Readiness' {
+    BeforeAll {
+        $script:GoodJson = @{
+            status = 'healthy'
+            checks = [ordered]@{ azure_ad_token = 'ok'; o365_api_aad = 'ok (0 content blobs in last 60 min)'
+                o365_api_exchange = 'ok (2 content blobs in last 60 min)'; graph_api_token = 'ok'
+                table_storage = 'ok (3 events processed in last 24h)' }
+            last_complete_fetch = @{ 'Audit.AzureActiveDirectory' = '2026-12-04 10:00:00'; 'Audit.Exchange' = '2026-12-04 10:02:00' }
+            queues = @{ outbox = 0; outbox_error = '' }
+            config = @{ admin_email = 'security@contoso.com' }
+        } | ConvertTo-Json -Depth 5
+        function New-Good { $script:GoodJson | ConvertFrom-Json }
+        function New-Test($EmailSent = $null, [bool]$Detected = $true) { [pscustomobject]@{ Ran = $true; Detected = $Detected; EmailSent = $EmailSent } }
+        function Get-Line($Rows, [string]$Name) { @($Rows | Where-Object { $_.Name -eq $Name })[0] }
+    }
+    BeforeEach {
+        $Tenant = ''; $Name = 'm365-ato-monitor'; $script:SubId = 'sub-1'
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+    }
+
+    It 'calls a line ready only when a check showed it' {
+        $rows = Get-Readiness (New-Good) (New-Test) -MailGrant 'tenant'
+        ($rows | ForEach-Object { $_.State }) -join ',' | Should -Be 'ready,ready,ready,ready,unknown'
+        (Get-Line $rows 'Monitor').Text | Should -Match 'Last complete run: 2026-12-04 10:02:00'
+        (Get-Line $rows 'Email').Label | Should -Be 'not tested'
+        (Get-Line $rows 'Email').Text | Should -Match '\./install\.ps1 -Verify -SubscriptionId sub-1 -SendTestEmail'
+        Get-ReadinessResult $rows | Should -Be 'unverified'
+        Write-Readiness $rows
+        ($global:Said -join "`n") | Should -Not -Match 'Result: Ready'
+    }
+
+    It 'calls an accepted test email submitted, because the script cannot see the mailbox' {
+        $rows = Get-Readiness (New-Good) (New-Test $true) -MailGrant 'tenant'
+        (Get-Line $rows 'Email').State | Should -Be 'submitted'
+        (Get-Line $rows 'Email').Text | Should -Match 'arrived at security@contoso\.com\. The script cannot see the mailbox'
+        Get-ReadinessResult $rows | Should -Be 'ready'
+    }
+
+    It 'does not show a ready result when the test email fails' {
+        $rows = Get-Readiness (New-Good) (New-Test $false) -MailGrant 'tenant'
+        (Get-Line $rows 'Email').State | Should -Be 'failed'
+        Get-ReadinessResult $rows | Should -Be 'failed'
+        Write-Readiness $rows
+        ($global:Said -join "`n") | Should -Match 'Result: Not ready'
+        ($global:Said -join "`n") | Should -Not -Match 'Result: Ready'
+    }
+
+    It 'fails when alert emails wait in the outbox' {
+        $s = New-Good; $s.queues.outbox = 2; $s.queues.outbox_error = 'MailboxNotEnabledForRESTAPI'
+        $line = Get-Line (Get-Readiness $s (New-Test) -MailGrant 'tenant') 'Email'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match '2 alert email\(s\) wait in the outbox: MailboxNotEnabledForRESTAPI'
+    }
+
+    It 'is pending when emails wait and Mail.Send is for the alert mailbox only' {
+        $s = New-Good; $s.queues.outbox = 1; $s.queues.outbox_error = 'ErrorAccessDenied'
+        $line = Get-Line (Get-Readiness $s (New-Test) -MailGrant 'limited') 'Email'
+        $line.State | Should -Be 'pending'
+        $line.Text | Should -Match '1 alert email\(s\) wait in the outbox: ErrorAccessDenied\. Exchange applies .* more than 2 hours ago, this is a failure'
+    }
+
+    It 'waits for Exchange after a new mailbox scope' {
+        $s = New-Good; $s.queues.outbox = 1; $s.queues.outbox_error = 'ErrorAccessDenied'
+        $rows = Get-Readiness $s (New-Test) -MailGrant 'limited' -MailPending $true
+        (Get-Line $rows 'Email').State | Should -Be 'pending'
+        Get-ReadinessResult $rows | Should -Be 'pending'
+    }
+
+    It 'is pending, not failed, while the audit subscriptions start' {
+        $s = New-Good
+        $s.checks.o365_api_aad = 'FAILED: RuntimeError: Listing Audit.AzureActiveDirectory content failed: HTTP 400 AF20023: The subscription was disabled.'
+        $rows = Get-Readiness $s (New-Test) -MailGrant 'tenant'
+        (Get-Line $rows 'Monitor').State | Should -Be 'pending'
+        Write-Readiness $rows
+        ($global:Said -join "`n") | Should -Match 'Result: Configuration complete\. Verification pending\.'
+    }
+
+    It 'fails when the audit log refuses the app' {
+        $s = New-Good; $s.checks.o365_api_exchange = 'FAILED: RuntimeError: HTTP 401'
+        $line = Get-Line (Get-Readiness $s (New-Test) -MailGrant 'tenant') 'Monitor'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match 'o365_api_exchange: FAILED: RuntimeError: HTTP 401'
+    }
+
+    It 'is pending until one monitor run is complete' {
+        $s = New-Good; $s.last_complete_fetch.'Audit.AzureActiveDirectory' = $null; $s.last_complete_fetch.'Audit.Exchange' = $null
+        (Get-Line (Get-Readiness $s (New-Test) -MailGrant 'tenant') 'Monitor').State | Should -Be 'pending'
+    }
+
+    It 'fails when a token check fails' {
+        $s = New-Good; $s.checks.graph_api_token = 'FAILED: no consent'
+        $line = Get-Line (Get-Readiness $s (New-Test) -MailGrant 'tenant') 'Authorization'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Be 'graph_api_token: FAILED: no consent'
+    }
+
+    It 'fails when the app has Graph Mail.Send next to the mailbox limit' {
+        $line = Get-Line (Get-Readiness (New-Good) (New-Test) -MailGrant 'open') 'Authorization'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match 'also has Graph Mail\.Send for every mailbox'
+    }
+
+    It 'does not call the Mail.Send limit ready when it was not checked' {
+        $line = Get-Line (Get-Readiness (New-Good) (New-Test) -MailGrant 'unverified') 'Authorization'
+        $line.State | Should -Be 'unknown'
+        $line.Label | Should -Be 'not verified'
+    }
+
+    It 'does not call a missing check ready' {
+        $s = [pscustomobject]@{ status = 'healthy'; checks = [pscustomobject]@{ azure_ad_token = 'ok' } }
+        $rows = Get-Readiness $s $null
+        ($rows | ForEach-Object { $_.State }) -join ',' | Should -Be 'unknown,unknown,unknown,unknown,unknown'
+        (Get-Line $rows 'Detection self-test').Label | Should -Be 'not run'
+    }
+
+    It 'fails with -Verify when the Function App does not answer, and waits after an install' {
+        (Get-Line (Get-Readiness $null $null) 'Infrastructure').State | Should -Be 'failed'
+        $rows = Get-Readiness $null $null -Installing
+        (Get-Line $rows 'Infrastructure').State | Should -Be 'pending'
+        (Get-Line $rows 'Authorization').State | Should -Be 'unknown'
+    }
+
+    It 'fails when a detector does not detect its record' {
+        (Get-Line (Get-Readiness (New-Good) (New-Test $null $false) -MailGrant 'tenant') 'Detection self-test').State | Should -Be 'failed'
+    }
+
+    It 'gives a command that finds the installation from a new session' {
+        Get-VerifyCommand | Should -Be './install.ps1 -Verify -SubscriptionId sub-1'
+        $Name = 'ato-test'; $Tenant = 'fabrikam.com'
+        Get-VerifyCommand | Should -Be './install.ps1 -Verify -Tenant fabrikam.com -SubscriptionId sub-1 -Name ato-test'
+    }
+}
+
+Describe 'Check an installation (-Verify)' {
+    BeforeAll {
+        New-FakeAzure
+        Mock Start-Sleep {}
+        Mock Read-Host { 'y' }
+        Mock Write-Host {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = '{"status":"healthy","checks":{"azure_ad_token":"ok"}}' } }
+        $DryRun = $false; $Yes = $true; $Update = $false; $Tenant = ''
+        $AdminEmail = 'security@contoso.com'; $Location = 'eastus'; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'yes'; $MailSendScope = 'tenant'; $UiAdmins = @(); $SubscriptionId = ''
+        Install-Monitor
+        $global:StatusJson = @{
+            status = 'healthy'
+            checks = [ordered]@{ azure_ad_token = 'ok'; o365_api_aad = 'ok (0 content blobs in last 60 min)'
+                o365_api_exchange = 'ok (2 content blobs in last 60 min)'; graph_api_token = 'ok'
+                table_storage = 'ok (3 events processed in last 24h)' }
+            last_complete_fetch = @{ 'Audit.AzureActiveDirectory' = '2026-12-04 10:00:00'; 'Audit.Exchange' = '2026-12-04 10:02:00' }
+            queues = @{ outbox = 0; outbox_error = '' }
+            config = @{ admin_email = 'security@contoso.com' }
+        } | ConvertTo-Json -Depth 5
+    }
+    BeforeEach {
+        $global:Web = [System.Collections.Generic.List[string]]::new()
+        $global:MailWorks = $true
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        Mock Invoke-WebRequest {
+            $global:Web.Add("$Uri")
+            if ("$Uri" -like '*/api/status') { return [pscustomobject]@{ StatusCode = 200; Content = $global:StatusJson } }
+            $send = "$Uri" -like '*alert=true*'
+            $body = @{ passed = (-not $send -or $global:MailWorks)
+                results = @(@{ type = 'inbox_rule'; detected = $true; email_sent = ($send -and $global:MailWorks) }) }
+            return [pscustomobject]@{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 4) }
+        }
+        $DryRun = $false; $SendTestAlerts = $false; $SendTestEmail = $false; $script:ExitCode = 0
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] = 'tenant'
+    }
+
+    It 'sends no email, and the email line says not tested' {
+        Test-Monitor
+        @($global:Web | Where-Object { $_ -like '*alert=true*' }) | Should -BeNullOrEmpty
+        @($global:Web | Where-Object { $_ -like '*/api/selftest?type=all' }).Count | Should -Be 1
+        ($global:Said -join "`n") | Should -Match 'Email\s+not tested'
+        ($global:Said -join "`n") | Should -Match 'Result: No failure found'
+        $script:ExitCode | Should -Be 0
+    }
+
+    It 'sends one test email with -SendTestEmail' {
+        $SendTestEmail = $true
+        Test-Monitor
+        @($global:Web | Where-Object { $_ -like '*/api/selftest?type=all' }).Count | Should -Be 1
+        @($global:Web | Where-Object { $_ -like '*/api/selftest?alert=true' }).Count | Should -Be 1
+        ($global:Said -join "`n") | Should -Match 'Email\s+submitted'
+        ($global:Said -join "`n") | Should -Match 'Result: Ready'
+        $script:ExitCode | Should -Be 0
+    }
+
+    It 'sends one email for each alert type with -SendTestAlerts' {
+        $SendTestAlerts = $true
+        Test-Monitor
+        @($global:Web | Where-Object { $_ -like '*/api/selftest?type=all&alert=true' }).Count | Should -Be 1
+        @($global:Web | Where-Object { $_ -like '*/api/selftest?alert=true' }) | Should -BeNullOrEmpty
+    }
+
+    It 'sets the exit code 1 when the test email fails' {
+        $SendTestEmail = $true; $global:MailWorks = $false
+        Test-Monitor
+        ($global:Said -join "`n") | Should -Match 'Email\s+failed'
+        ($global:Said -join "`n") | Should -Not -Match 'Result: Ready'
+        $script:ExitCode | Should -Be 1
+    }
+
+    It 'fails when the app has Graph Mail.Send but the setting says alert mailbox only' {
+        $global:Fake.Created.settings['MAIL_SEND_SCOPE'] = 'mailbox'
+        Get-MailGrantState 'mailbox' | Should -Be 'open'
+        Test-Monitor
+        ($global:Said -join "`n") | Should -Match 'Authorization\s+failed\s+Mail\.Send is set to the alert mailbox only'
+        $script:ExitCode | Should -Be 1
+    }
+
+    It 'sends nothing and makes no write in a dry run' {
+        $DryRun = $true; $SendTestEmail = $true
+        $before = $global:Fake.Calls.Count
+        Test-Monitor
+        @($global:Web | Where-Object { $_ -like '*alert=true*' }) | Should -BeNullOrEmpty
+        @($global:Fake.Calls | Select-Object -Skip $before | Where-Object { $_.Line -match ' create| set |^rest --method (POST|PUT|PATCH|DELETE)' }) | Should -BeNullOrEmpty
     }
 }
 
