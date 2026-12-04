@@ -6,7 +6,7 @@ Procedures for common tasks. Each section is independent.
 
 | Change | Where |
 |---|---|
-| Test the alerts | Management UI > Overview > **Test alerts**, `./install.ps1 -Verify -SendTestAlerts`, or `scripts/live-test.ps1` ([Test the alerts](#test-the-alerts)) |
+| Test the alerts | Management UI > Overview > **Test alerts**, `./install.ps1 -Verify -SendTestEmail`, or `scripts/live-test.ps1` ([Test the alerts](#test-the-alerts)) |
 | Turn an alert type on or off; alert mailbox; extra recipients; tenant name in subjects; allowlists (IPs, networks, mail domains); sign-in emails; proxycheck.io key; countries; automatic response; detection lists; weekly report | Management UI > **Settings** |
 | A user's usual countries (approve travel) | Management UI > **Countries** |
 | Stop email for one expected alert for some days | Management UI > **Mutes** ([Mute an expected alert](#mute-an-expected-alert)) |
@@ -453,7 +453,8 @@ A synthetic audit record for each alert type goes through the real detectors and
 - Or from the command line:
 
   ```powershell
-  ./install.ps1 -Verify                   # status, and every alert type with no email
+  ./install.ps1 -Verify                   # status, every alert type with no email, and the readiness
+  ./install.ps1 -Verify -SendTestEmail    # also one test email (the inbox rule alert)
   ./install.ps1 -Verify -SendTestAlerts   # also one email for each alert type (18 emails)
   ```
 

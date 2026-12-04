@@ -39,7 +39,7 @@ install: ## Install or repair the monitor in Azure (asks questions)
 deploy: ## Deploy the code of this folder to the installed monitor
 	pwsh ./install.ps1 -Update
 
-verify: ## Show /api/status and run the detector self-test (ARGS=-SendTestAlerts also sends emails)
+verify: ## Show /api/status, run the detector self-test, show the readiness (ARGS=-SendTestEmail also sends one email)
 	pwsh ./install.ps1 -Verify $(ARGS)
 
 # ---------------------------------------------------------------------------

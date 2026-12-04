@@ -93,7 +93,13 @@
 
 .PARAMETER Verify
     Show /api/status of the installed monitor, and run every detector on a
-    synthetic record (no email).
+    synthetic record (no email). Then show the readiness: infrastructure,
+    authorization, monitor, detection self-test, and email. A line is "ready"
+    only if a check showed it. The exit code is 1 if a line failed.
+
+.PARAMETER SendTestEmail
+    With -Verify: also send one labeled [SELF-TEST] email to the alert mailbox.
+    The script cannot see the mailbox: check that the email arrived.
 
 .PARAMETER SendTestAlerts
     With -Verify: also send one labeled [SELF-TEST] email for each alert type.
@@ -132,6 +138,7 @@
     ./install.ps1 -UpdateAll
     ./install.ps1 -Tenant fabrikam.com -Update
     ./install.ps1 -Verify
+    ./install.ps1 -Verify -SendTestEmail
     ./install.ps1 -Verify -SendTestAlerts
     ./install.ps1 -Uninstall
 #>
@@ -149,6 +156,7 @@ param(
     [Parameter(ParameterSetName = 'Install')][Parameter(ParameterSetName = 'Update')][ValidateSet('full', 'warnings')][string]$HostLogs,
     [Parameter(ParameterSetName = 'Update', Mandatory)][switch]$Update,
     [Parameter(ParameterSetName = 'Verify', Mandatory)][switch]$Verify,
+    [Parameter(ParameterSetName = 'Verify')][switch]$SendTestEmail,
     [Parameter(ParameterSetName = 'Verify')][switch]$SendTestAlerts,
     [Parameter(ParameterSetName = 'Uninstall', Mandatory)][switch]$Uninstall,
     [Parameter(ParameterSetName = 'List', Mandatory)][switch]$List,
@@ -202,6 +210,8 @@ $script:TenantDomains = @()
 $script:TenantDomain = ''
 $script:Steps = 9
 $script:AzVersion = $null       # set by Initialize-AzureCli
+$script:SubId = ''              # set by Test-Prerequisites
+$script:ExitCode = 0            # -Verify: 1 if a readiness line failed
 $script:RolesMade = @{}         # role assignments that this run made: "<role>|<scope>" -> time
 $script:WorkspaceId = ''        # set by Set-Infrastructure
 $script:GrantsMade = @()        # app roles that this run granted (Grant-AppRole)
@@ -1735,36 +1745,184 @@ function Wait-AuditFeed($Status, [int]$Minutes = 10) {
     return $Status
 }
 
-# After the install: wait for the audit feed, test each detection, and offer test emails.
-function Complete-Install($Status, [string]$Email) {
-    if ($DryRun -or -not $Status -or $script:Batch) { return }
+# After the install: wait for the audit feed, test each detection, offer one test email, and show
+# the readiness. $MailGrant: see Get-MailGrantState.
+function Complete-Install($Status, [string]$Email, [string]$MailGrant = '') {
+    if ($DryRun -or $script:Batch) { return }
     Write-Host ''
     Write-Host 'Check the first monitor run' -ForegroundColor Cyan
-    if ($Yes) {
-        if (Test-FeedStarting $Status) { Write-Info 'Run ./install.ps1 -Verify in about 10 minutes to check the audit feed.' }
-        else { Write-Info 'Run ./install.ps1 -Verify to test each detection.' }
-        return
-    }
-    $Status = Wait-AuditFeed $Status
-    $passed = Invoke-SelfTest $false
-    if (-not $passed -or $Status.status -ne 'healthy') {
-        if (Test-FeedStarting $Status) {
-            Write-Info 'The audit subscriptions are still not started. Check that unified audit logging is on'
-            Write-Info '(README > Turn on audit logging). Then run ./install.ps1 -Verify.'
+    $test = $null
+    if ($Status -and -not $Yes) {
+        $Status = Wait-AuditFeed $Status
+        $test = Invoke-SelfTest $false
+        # With a new Exchange Mail.Send scope, a test email goes without the outbox and fails now.
+        if ($test.Detected -and $Status.status -eq 'healthy' -and -not $script:MailScopeNew) {
+            $answer = Read-Host "Send one test email to $Email now? [y/N]"
+            if ($answer -match '^(y|yes)$') { $test.EmailSent = Send-TestEmail }
         }
-        else { Write-Info 'Fix the warnings above, then run ./install.ps1 -Verify (docs/GETTING_STARTED.md#6-troubleshooting).' }
-        return
     }
-    if ($script:MailScopeNew) {
-        # The test emails go without the outbox: they would fail now.
-        Write-Info 'Exchange applies the new Mail.Send permission in 30 minutes to 2 hours. Until then, alert'
-        Write-Info 'emails wait in the outbox, and the monitor sends them later. Send the test emails after 2 hours:'
-        Write-Info '  ./install.ps1 -Verify -SendTestAlerts'
-        return
+    Write-Readiness (Get-Readiness $Status $test -MailGrant $MailGrant -MailPending $script:MailScopeNew -Email $Email -Installing)
+}
+
+# -----------------------------------------------------------------------------
+# Readiness: what the checks show, after an install and with -Verify
+# -----------------------------------------------------------------------------
+# Five lines: infrastructure, authorization, monitor, detection self-test, email. A line is "ready"
+# only if a check showed it. A check that did not run is "not verified", not "ready". A test email
+# that Microsoft Graph accepted is "submitted": the script cannot see that it arrived.
+
+# The command that checks this installation later, also from a new session (Azure Cloud Shell keeps
+# no files). The subscription and the name find the installation.
+function Get-VerifyCommand {
+    $parts = @('./install.ps1 -Verify')
+    if ($Tenant) { $parts += "-Tenant $Tenant" }
+    if ($script:SubId) { $parts += "-SubscriptionId $($script:SubId)" }
+    if ($Name -ne 'm365-ato-monitor') { $parts += "-Name $Name" }
+    return $parts -join ' '
+}
+
+# Graph and Exchange grants add up. With Mail.Send for the alert mailbox only (MAIL_SEND_SCOPE =
+# mailbox), a Graph Mail.Send grant still lets the app send as every mailbox. Return:
+# tenant (no limit to check), limited, open (the app has Graph Mail.Send), unverified (the read
+# failed), or '' (the scope is not known).
+function Get-MailGrantState([string]$Scope) {
+    if ($Scope -eq 'tenant') { return 'tenant' }
+    if ($Scope -ne 'mailbox') { return '' }
+    try {
+        $app = Find-Application $script:N.AppReg
+        $sp = if ($app) { Find-ServicePrincipal $app.appId 'id' }
+        $graphSp = Find-ServicePrincipal $script:GraphAppId 'id,appRoles'
+        if (-not $sp -or -not $graphSp) { return 'unverified' }
+        $ids = @($graphSp.appRoles | Where-Object { $_.value -in $script:GraphRolesMail } | ForEach-Object { $_.id })
+        $assigned = @((Invoke-Rest -Method GET -Url "$($script:Graph)/servicePrincipals/$($sp.id)/appRoleAssignments").value)
+        if (@($assigned | Where-Object { $_.resourceId -eq $graphSp.id -and $_.appRoleId -in $ids }).Count) { return 'open' }
+        return 'limited'
     }
-    $answer = Read-Host "Send one test email for each alert type to $Email now? [y/N]"
-    if ($answer -match '^(y|yes)$') { $null = Invoke-SelfTest $true }
-    else { Write-Info 'To send them later: ./install.ps1 -Verify -SendTestAlerts' }
+    catch { return 'unverified' }
+}
+
+# One readiness line. State: ready, submitted, pending, unknown (not checked), or failed.
+function New-ReadyLine([string]$Name, [string]$State, [string]$Text, [string]$Label = '') {
+    if (-not $Label) { $Label = if ($State -eq 'unknown') { 'not verified' } else { $State } }
+    return [pscustomobject]@{ Name = $Name; State = $State; Label = $Label; Text = $Text }
+}
+
+# $Status: the answer of /api/status, or $null. $SelfTest: the result of Invoke-SelfTest, or $null.
+# -Installing: the Function App is new, so no answer yet is "pending", not "failed".
+function Get-Readiness($Status, $SelfTest, [string]$MailGrant = '', [bool]$MailPending = $false,
+    [string]$Email = '', [switch]$Installing) {
+    $checks = @{}
+    $list = Get-Value $Status 'checks'
+    if ($list) { foreach ($c in $list.PSObject.Properties) { $checks[$c.Name] = "$($c.Value)" } }
+    $verify = Get-VerifyCommand
+    if (-not $Email) { $Email = "$(Get-Value (Get-Value $Status 'config') 'admin_email')" }
+    if (-not $Email) { $Email = 'the alert mailbox' }
+
+    # 1. Infrastructure: the Function App answers and reads its storage.
+    $storage = "$($checks['table_storage'])"
+    $infra = if (-not $Status) {
+        if ($Installing) { New-ReadyLine 'Infrastructure' 'pending' 'The Function App did not answer yet. It starts some minutes after the deployment.' }
+        else { New-ReadyLine 'Infrastructure' 'failed' 'The Function App did not answer /api/status.' }
+    }
+    elseif ($storage -like 'ok*') { New-ReadyLine 'Infrastructure' 'ready' 'The Function App answers and reads its storage.' }
+    elseif ($storage -like 'FAILED*') { New-ReadyLine 'Infrastructure' 'failed' "The Function App cannot read its storage. $storage" }
+    else { New-ReadyLine 'Infrastructure' 'unknown' 'The Function App answers. The status has no storage check.' }
+
+    # 2. Authorization: tokens for the audit log and Microsoft Graph, and the Mail.Send limit.
+    $tokens = @('azure_ad_token', 'graph_api_token')
+    $badToken = @($tokens | Where-Object { "$($checks[$_])" -like 'FAILED*' })
+    $auth = if (-not $Status) { New-ReadyLine 'Authorization' 'unknown' 'Not checked: the Function App did not answer.' }
+    elseif ($badToken.Count) { New-ReadyLine 'Authorization' 'failed' "$($badToken[0]): $($checks[$badToken[0]])" }
+    elseif (@($tokens | Where-Object { "$($checks[$_])" -notlike 'ok*' }).Count) {
+        New-ReadyLine 'Authorization' 'unknown' 'The status has no token check for the audit log or for Microsoft Graph.'
+    }
+    elseif ($MailGrant -eq 'open') {
+        New-ReadyLine 'Authorization' 'failed' ('Mail.Send is set to the alert mailbox only, but the app also has Graph Mail.Send ' +
+            'for every mailbox. To remove it: ./install.ps1 -MailSendScope mailbox')
+    }
+    elseif ($MailGrant -eq 'unverified') {
+        New-ReadyLine 'Authorization' 'unknown' 'The app gets its tokens. The Mail.Send limit to the alert mailbox was not checked.'
+    }
+    elseif ($MailGrant -eq 'limited') { New-ReadyLine 'Authorization' 'ready' 'The app gets its tokens. It has no Graph Mail.Send for every mailbox.' }
+    else { New-ReadyLine 'Authorization' 'ready' 'The app gets its tokens for the audit log and for Microsoft Graph.' }
+
+    # 3. Monitor: the audit log answers, and one run is complete.
+    $feeds = @($checks.Keys | Where-Object { $_ -like 'o365_api_*' } | Sort-Object)
+    $badFeed = @($feeds | Where-Object { $checks[$_] -notlike 'ok*' })
+    $runs = @()
+    $fetch = Get-Value $Status 'last_complete_fetch'
+    if ($fetch) { $runs = @($fetch.PSObject.Properties | ForEach-Object { "$($_.Value)" } | Where-Object { $_ } | Sort-Object) }
+    $monitor = if (-not $Status) { New-ReadyLine 'Monitor' 'unknown' 'Not checked: the Function App did not answer.' }
+    elseif (-not $feeds.Count) { New-ReadyLine 'Monitor' 'unknown' 'The status has no audit log check.' }
+    elseif (Test-FeedStarting $Status) {
+        New-ReadyLine 'Monitor' 'pending' ('The audit subscriptions are not started yet. The first monitor run starts them. ' +
+            'If this stays, check that unified audit logging is on.')
+    }
+    elseif ($badFeed.Count) { New-ReadyLine 'Monitor' 'failed' "$($badFeed[0]): $($checks[$badFeed[0]])" }
+    elseif (-not $runs.Count) { New-ReadyLine 'Monitor' 'pending' 'The audit log answers. No monitor run is complete yet. The timer runs every 2 minutes.' }
+    else { New-ReadyLine 'Monitor' 'ready' "The audit log answers. Last complete run: $($runs[-1])." }
+
+    # 4. Detection self-test: synthetic records, no change to an account.
+    $detect = if (-not $SelfTest -or -not $SelfTest.Ran) { New-ReadyLine 'Detection self-test' 'unknown' "To run it: $verify" 'not run' }
+    elseif ($SelfTest.Detected) { New-ReadyLine 'Detection self-test' 'ready' 'Each alert type was detected on a synthetic record.' 'passed' }
+    else { New-ReadyLine 'Detection self-test' 'failed' 'An alert type was not detected. See the lines above.' }
+
+    # 5. Email: "submitted" at most. The script cannot see the mailbox.
+    $queues = Get-Value $Status 'queues'
+    $waiting = "$(Get-Value $queues 'outbox_error')"
+    $sent = if ($SelfTest) { $SelfTest.EmailSent } else { $null }
+    # Mail.Send for the alert mailbox only: Exchange applies the permission 30 minutes to 2 hours after
+    # the install. The script does not know the time of the install, so waiting emails are "pending".
+    $limited = $MailGrant -in 'limited', 'open', 'unverified'
+    $exchange = 'Exchange applies a new Mail.Send permission in 30 minutes to 2 hours.'
+    $mail = if ($MailPending) {
+        New-ReadyLine 'Email' 'pending' "$exchange Until then, alert emails wait in the outbox. After 2 hours: $verify -SendTestEmail"
+    }
+    elseif ($sent -eq $false) {
+        New-ReadyLine 'Email' 'failed' "Microsoft Graph did not accept the test email. See the lines above.$(if ($limited) { " $exchange" })"
+    }
+    elseif ($waiting -and $limited) {
+        New-ReadyLine 'Email' 'pending' ("$(Get-Value $queues 'outbox') alert email(s) wait in the outbox: $waiting. $exchange " +
+            'If the install was more than 2 hours ago, this is a failure.')
+    }
+    elseif ($waiting) { New-ReadyLine 'Email' 'failed' "$(Get-Value $queues 'outbox') alert email(s) wait in the outbox: $waiting" }
+    elseif ($sent -eq $true) {
+        New-ReadyLine 'Email' 'submitted' "Check that the [SELF-TEST] email arrived at $Email. The script cannot see the mailbox."
+    }
+    else { New-ReadyLine 'Email' 'unknown' "To send one test email to ${Email}: $verify -SendTestEmail" 'not tested' }
+
+    return @($infra, $auth, $monitor, $detect, $mail)
+}
+
+# failed, pending, unverified (a line was not checked), or ready.
+function Get-ReadinessResult($Rows) {
+    $states = @($Rows | ForEach-Object { $_.State })
+    if ($states -contains 'failed') { return 'failed' }
+    if ($states -contains 'pending') { return 'pending' }
+    if ($states -contains 'unknown') { return 'unverified' }
+    return 'ready'
+}
+
+function Write-Readiness($Rows) {
+    Write-Host ''
+    Write-Host 'Readiness' -ForegroundColor Cyan
+    foreach ($r in $Rows) {
+        $color = switch ($r.State) { 'ready' { 'Green' } 'submitted' { 'Green' } 'failed' { 'Red' } default { 'Yellow' } }
+        Write-Host ("  {0,-20}{1,-14}{2}" -f $r.Name, $r.Label, $r.Text) -ForegroundColor $color
+    }
+    $verify = Get-VerifyCommand
+    switch (Get-ReadinessResult $Rows) {
+        'failed' {
+            Write-Host 'Result: Not ready. Correct the failed lines (docs/GETTING_STARTED.md#6-troubleshooting).' -ForegroundColor Red
+            Write-Info "Then run: $verify"
+        }
+        'pending' {
+            Write-Host 'Result: Configuration complete. Verification pending.' -ForegroundColor Yellow
+            Write-Info "Run this in about 10 minutes, also from a new session: $verify"
+        }
+        'unverified' { Write-Host 'Result: No failure found. Some lines were not checked (not verified, not run, or not tested).' -ForegroundColor Yellow }
+        default { Write-Host 'Result: Ready.' -ForegroundColor Green }
+    }
 }
 
 # -----------------------------------------------------------------------------
@@ -1974,12 +2132,13 @@ function Install-Monitor {
     }
     else { Write-Info "  4. Optional: limit Mail.Send to the alert mailbox ($email): ./install.ps1 -MailSendScope mailbox" }
     Write-Info 'The first audit content arrives after 12-24 hours. The "Starting state" report follows.'
+    Write-Info "To check the monitor later, also from a new session: $(Get-VerifyCommand)"
     Save-TenantRecord ([pscustomobject]@{
         tenantId = $script:TenantId; tenantName = $script:TenantName; domain = $script:TenantDomain
         domains = @($script:TenantDomains); subscriptionId = $script:SubId; name = $Name; location = $loc
         functionApp = $script:N.FunctionApp; hostName = $script:HostName; adminEmail = $shown
         updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') })
-    Complete-Install $status $email
+    Complete-Install $status $email $(if ($DryRun -or $script:Batch) { '' } else { Get-MailGrantState $scopeSetting })
 }
 
 function Test-Monitor {
@@ -1991,29 +2150,62 @@ function Test-Monitor {
     $script:Site = Get-Site
     if (-not $script:Site) { Stop-Install "No Function App $($script:N.FunctionApp) in this subscription." }
     $script:HostName = Get-SiteProperty $script:Site 'defaultHostName'
-    $null = Show-Status 60
-    $send = [bool]$SendTestAlerts
-    if ($send -and $DryRun) { Write-Change 'Send one test email for each alert type'; $send = $false }
-    $null = Invoke-SelfTest $send
+    $status = Show-Status 60
+    $all = [bool]$SendTestAlerts
+    $one = [bool]$SendTestEmail -and -not $all
+    if ($DryRun -and ($all -or $one)) {
+        Write-Change $(if ($all) { 'Send one test email for each alert type' } else { 'Send one test email' })
+        $all = $false; $one = $false
+    }
+    $test = Invoke-SelfTest $all
+    if ($one) { $test.EmailSent = Send-TestEmail }
+    if (-not $DryRun) {
+        $rows = Get-Readiness $status $test -MailGrant (Get-MailGrantState "$((Get-ExistingSettings)['MAIL_SEND_SCOPE'])")
+        Write-Readiness $rows
+        if ((Get-ReadinessResult $rows) -eq 'failed') { $script:ExitCode = 1 }
+    }
     Write-Info "Management UI: https://$($script:HostName)/api/manage"
 }
 
-# Run the self-test of each alert type. Return $true if it passed.
-function Invoke-SelfTest([bool]$Send) {
+# One call to /api/selftest. Return the answer, or $null with a warning.
+function Invoke-SelfTestApi([string]$Query) {
     $key = Get-FunctionKey
-    $uri = "https://$($script:HostName)/api/selftest?type=all$(if ($Send) { '&alert=true' })"
+    $uri = "https://$($script:HostName)/api/selftest$Query"
     try {
         $r = Invoke-WebRequest -Uri $uri -Headers @{ 'x-functions-key' = $key } -SkipHttpErrorCheck -TimeoutSec 120
         $result = $r.Content | ConvertFrom-Json
-    } catch { Write-Warn2 "Self-test did not run: $_"; return $false }
-    if (-not (Get-Value $result 'results')) { Write-Warn2 "Self-test did not run: HTTP $($r.StatusCode)"; return $false }
+    } catch { Write-Warn2 "Self-test did not run: $_"; return $null }
+    if (-not (Get-Value $result 'results')) { Write-Warn2 "Self-test did not run: HTTP $($r.StatusCode)"; return $null }
+    return $result
+}
+
+# Run the self-test of each alert type. $Send: also send one test email for each alert type.
+# Return Ran, Detected, and EmailSent ($null: no email was requested).
+function Invoke-SelfTest([bool]$Send) {
+    $result = Invoke-SelfTestApi "?type=all$(if ($Send) { '&alert=true' })"
+    if (-not $result) { return [pscustomobject]@{ Ran = $false; Detected = $false; EmailSent = $null } }
     foreach ($t in @($result.results)) {
         $mail = if ($Send) { if ($t.email_sent) { ', email sent' } else { ', email NOT sent' } } else { '' }
         if ($t.detected -ne $false) { Write-Ok "$($t.type): detected$mail" } else { Write-Warn2 "$($t.type): NOT detected$mail" }
     }
     if ($result.passed) { Write-Ok "Self-test passed$(if ($Send) { ': check the alert mailbox for [SELF-TEST] emails' })" }
     else { Write-Warn2 'Self-test failed. See the lines above and Application Insights.' }
-    return [bool]$result.passed
+    return [pscustomobject]@{
+        Ran       = $true
+        Detected  = -not @($result.results | Where-Object { $_.detected -eq $false }).Count
+        EmailSent = if ($Send) { -not @($result.results | Where-Object { -not $_.email_sent }).Count } else { $null }
+    }
+}
+
+# Send one labeled test email: the self-test of one alert type (inbox rule). Return $true if
+# Microsoft Graph accepted it.
+function Send-TestEmail {
+    $result = Invoke-SelfTestApi '?alert=true'
+    if (-not $result) { return $false }
+    $sent = [bool]@($result.results | Where-Object { $_.email_sent }).Count
+    if ($sent) { Write-Ok 'Test email sent: check the alert mailbox for one [SELF-TEST] email' }
+    else { Write-Warn2 'Test email NOT sent. See Application Insights, or ./scripts/errors.ps1.' }
+    return $sent
 }
 
 function Remove-Monitor {
@@ -2130,7 +2322,9 @@ Install in another tenant:
 Other actions:
   -Update                    Deploy the code of this folder. Keeps all settings.
   -UpdateAll                 -Update for each installation on this computer.
-  -Verify                    Show the status and run the self-test (no email).
+  -Verify                    Show the status, run the self-test (no email), and show the
+                             readiness. The exit code is 1 if a readiness line failed.
+  -Verify -SendTestEmail     Also send one [SELF-TEST] email to the alert mailbox.
   -Verify -SendTestAlerts    Also send one [SELF-TEST] email for each alert type.
   -List                      Show the installations on this computer.
   -Uninstall                 Delete the resource group and the app registrations.
@@ -2192,4 +2386,5 @@ if ($MyInvocation.InvocationName -ne '.') {
         exit 1
     }
     Restore-AzSubscription
+    if ($script:ExitCode) { exit $script:ExitCode }
 }
