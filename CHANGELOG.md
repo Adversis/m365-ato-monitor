@@ -10,6 +10,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 - A first install asks how the monitor can send email. The default is now Graph `Mail.Send` for every mailbox (`-MailSendScope tenant`), with no Exchange Online sign-in. Before, the default was `mailbox`, which needs an Exchange Online sign-in with a device code. Answer 2, or `-MailSendScope mailbox`, limits Mail.Send to the alert mailbox. An installation keeps its scope.
 - Getting Started has a quick install: one command with `-Yes`, which uses the defaults and asks no questions.
 - `install.ps1` offers your own account as the alert mailbox only if it has an email address. It stops before any change when the alert mailbox is an account with no mailbox, for example an admin account with no license. Such an account has no email address, no proxy address, and no Exchange Online license. The docs show how to make a shared mailbox.
+- Update the Microsoft 365 server ranges to the Microsoft lists of 23 November 2026: 5 prefixes removed, 5 added. The session and mail access checks skip records from these ranges.
 - Skip HxService backend REST mail reads with the same narrow relay checks as Copilot. This removes backend-IP session alerts when Graph ownership lookup is unavailable. Sign-ins and direct client access still count.
 - Apply the same REST mail-read relay checks to QueryFormulationService, Microsoft Teams Services, GroupsRemoteApiRestClient, and ContactsInferencingEmailProcessor. An app ID alone does not exclude a record.
 
