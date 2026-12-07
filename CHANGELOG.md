@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- `install.ps1 -DryRun` no longer stops with "(ResourceNotFound)" when the monitor app or the managed identity exists but a resource that the run would make does not, for example the action group. The dry run shows the role assignment as a plan line.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.
