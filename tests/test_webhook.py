@@ -194,3 +194,97 @@ def test_compromise_webhook_text_names_the_network():
     with _patch("alerting._deliver", return_value=True) as deliver:
         alerting.send_compromise_alert(finding, ip_context="Changed after a sign-in from 2001:db8::1")
     assert "Network: Example Wireless (AS64500)." in deliver.call_args.kwargs["summary"]
+
+
+def _deliver(subject, minimum, delivery="both", email_ok=True, webhook_ok=True, always_email=False,
+             outbox=None, label=""):
+    """Run _deliver. Return (result, webhook http mock, email mock, journal statuses)."""
+    with patch.multiple(config, WEBHOOK_URL=URL, ALERT_DELIVERY=delivery, WEBHOOK_FORMAT="json",
+                        WEBHOOK_MIN_SEVERITY=minimum, TENANT_LABEL=label), \
+            patch("webhook._public_host", return_value=True), patch("alerting.admin_store") as store, \
+            patch("webhook._http") as http, patch("alerting._send_email", return_value=email_ok) as email:
+        http.post.return_value = MagicMock(status_code=200 if webhook_ok else 500)
+        ok = alerting._deliver(subject, "<p>body</p>", outbox, summary="what happened", link="https://ui/x",
+                               always_email=always_email)
+    return ok, http, email, [c.args[1] for c in store.record_email.call_args_list]
+
+
+class TestSeverity:
+
+    def test_severity_from_the_subject(self):
+        assert alerting.subject_severity("[M365 Alert] HIGH: MFA change - a@b.c") == "high"
+        assert alerting.subject_severity("[M365 Alert] [SELF-TEST] MEDIUM: Suspicious sign-in") == "medium"
+        assert alerting.subject_severity("[M365 Alert] MEDIUM: 3 suspicious sign-ins") == "medium"
+        assert alerting.subject_severity("[M365 Alert] Settings changed by a@b.c") == ""
+        assert alerting.subject_severity("[M365 Alert] [X] HIGH: Suspicious sign-in") == ""
+        assert alerting.subject_severity("[M365 Monitor] Weekly report HIGH: 1") == ""
+
+    def test_text_later_in_the_subject_does_not_set_the_severity(self):
+        """A rule name comes from the audit record: the attacker chooses it."""
+        assert alerting.subject_severity("[M365 Alert] Rule 'x HIGH: y' changed by a@b.c") == ""
+        assert alerting.subject_severity("[M365 Alert] Rule '[M365 Alert] HIGH: y' changed by a@b.c") == ""
+        assert alerting.subject_severity("[M365 Alert] MEDIUM: Inbox rule 'HIGH: pay' - a@b.c") == "medium"
+
+    def test_minimum(self):
+        with patch.object(config, "WEBHOOK_MIN_SEVERITY", "low"):
+            assert webhook.meets_minimum("low") and webhook.meets_minimum("high")
+        with patch.object(config, "WEBHOOK_MIN_SEVERITY", "high"):
+            assert webhook.meets_minimum("high") and not webhook.meets_minimum("medium")
+        with patch.object(config, "WEBHOOK_MIN_SEVERITY", "unknown"):
+            assert webhook.meets_minimum("low")
+
+    def test_json_has_a_severity_field(self, hook):
+        assert webhook.payload("json", "s", "t", "", "high")["severity"] == "high"
+        with patch.object(config, "WEBHOOK_FORMAT", "json"), patch("webhook._http") as http, \
+                patch("alerting._send_email", return_value=True):
+            http.post.return_value = MagicMock(status_code=200)
+            assert alerting.send_compromise_alert(FINDING)
+        assert json.loads(http.post.call_args.kwargs["data"])["severity"] == "high"
+
+    def test_at_the_minimum_goes_to_the_webhook(self):
+        ok, http, email, _ = _deliver("[M365 Alert] HIGH: Suspicious sign-in - a@b.c", "high")
+        assert ok and http.post.call_count == 1 and email.call_count == 1
+        assert json.loads(http.post.call_args.kwargs["data"])["severity"] == "high"
+
+    def test_the_tenant_label_does_not_change_the_severity(self):
+        ok, http, _, _ = _deliver("[M365 Alert] HIGH: Suspicious sign-in - a@b.c", "high", label="Contoso")
+        body = json.loads(http.post.call_args.kwargs["data"])
+        assert ok and body["severity"] == "high" and body["subject"].startswith("[M365 Alert][Contoso] HIGH: ")
+
+    @pytest.mark.parametrize("delivery", ["both", "webhook"])
+    @pytest.mark.parametrize("subject,minimum", [("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high"),
+                                                 ("[M365 Alert] LOW: Suspicious sign-in - a@b.c", "medium")])
+    def test_below_the_minimum_goes_by_email_only(self, delivery, subject, minimum):
+        ok, http, email, journal = _deliver(subject, minimum, delivery)
+        assert ok and http.post.call_count == 0 and email.call_count == 1 and journal == ["sent"]
+
+    @pytest.mark.parametrize("delivery", ["both", "webhook"])
+    def test_below_the_minimum_goes_to_the_webhook_when_the_email_fails(self, delivery):
+        """The webhook gets the alert now, and the email is still queued for the next run."""
+        outbox = MagicMock()
+        ok, http, email, journal = _deliver("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high", delivery,
+                                            email_ok=False, outbox=outbox)
+        assert ok and email.call_count == 1 and http.post.call_count == 1
+        assert outbox.upsert_entity.call_count == 1 and journal == ["webhook sent", "queued"]
+
+    def test_below_the_minimum_with_no_outbox(self):
+        ok, http, _, journal = _deliver("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high", email_ok=False)
+        assert ok and http.post.call_count == 1 and journal == ["webhook sent", "failed"]
+        ok, http, _, journal = _deliver("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high", email_ok=False,
+                                        webhook_ok=False)
+        assert not ok and http.post.call_count == 1 and journal[-1] == "failed"
+
+    def test_email_only_delivery_is_not_changed(self):
+        ok, http, _, _ = _deliver("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high", "email", email_ok=False)
+        assert not ok and http.post.call_count == 0
+
+    def test_the_minimum_does_not_apply_to_a_notice_with_no_severity(self):
+        """A settings change: it must still reach the webhook, so a change cannot hide itself."""
+        ok, http, email, _ = _deliver("[M365 Alert] Settings changed by a@b.c", "high", "webhook", always_email=True)
+        assert ok and http.post.call_count == 1 and email.call_count == 1
+        assert json.loads(http.post.call_args.kwargs["data"])["severity"] == ""
+
+    def test_posture_names_the_minimum(self):
+        with patch.multiple(config, WEBHOOK_URL=URL, ALERT_DELIVERY="webhook", WEBHOOK_MIN_SEVERITY="high"):
+            rows = dict((r[0], r[1]) for r in alerting.posture())
+        assert "or the alert is below high" in rows["Alert delivery"]

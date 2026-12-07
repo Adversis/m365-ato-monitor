@@ -442,9 +442,10 @@ The defaults come from `function/config.py`, or from a Function App setting that
 | `SESSION_CHECK_ENABLED` | true | Alert when one session is used from two countries, or moves to a risky IP |
 | `MAIL_ACCESS_CHECK` | true | Alert when mail is read or sent from a risky or new-country IP that did not sign in as the user in 7 days |
 | `MAIL_ACCESS_MAX_LOOKUPS` | 25 | proxycheck.io lookups per run for the mail access check |
-| `ALERT_DELIVERY` | email | `email`, `both` (email and webhook), or `webhook` (email if the webhook fails). Reports and change notices always go by email |
+| `ALERT_DELIVERY` | email | `email`, `both` (email and webhook), or `webhook` (email if the webhook fails or the alert is below `WEBHOOK_MIN_SEVERITY`). Reports and change notices always go by email |
 | `WEBHOOK_URL` | (empty) | Incoming webhook URL (Slack, Microsoft Teams Workflows, or other). HTTPS only. A secret |
 | `WEBHOOK_FORMAT` | slack | `slack`, `teams`, or `json` |
+| `WEBHOOK_MIN_SEVERITY` | low | `low`, `medium`, or `high`. Alerts below it go by email, and also to the webhook if the email fails |
 | `UI_ADMIN_USERS` | (empty) | Users who can open the management UI (their sign-in address) |
 | `UI_ADMIN_ROLES` | (empty) | Directory roles whose members can open the management UI. Needs `RoleManagement.Read.Directory` |
 | `ANOMALY_ACTION` | none | `none`, `revoke`, or `disable` on a new-country sign-in ([How-To](HOW_TO.md#respond-automatically-to-a-new-country-sign-in)) |

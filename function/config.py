@@ -37,6 +37,10 @@ PROXYCHECK_API_KEY = os.environ.get("PROXYCHECK_API_KEY", "") or ""
 ALERT_DELIVERY = os.environ.get("ALERT_DELIVERY", "email").strip().lower() or "email"
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_FORMAT = os.environ.get("WEBHOOK_FORMAT", "slack").strip().lower() or "slack"
+# Alerts below this severity go by email. "low": every alert goes to the webhook.
+WEBHOOK_MIN_SEVERITY = os.environ.get("WEBHOOK_MIN_SEVERITY", "low").strip().lower() or "low"
+if WEBHOOK_MIN_SEVERITY not in ("low", "medium", "high"):
+    logging.warning("Invalid WEBHOOK_MIN_SEVERITY=%r; using 'low'", WEBHOOK_MIN_SEVERITY)
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL")
 # Table Storage: the storage account name with the managed identity (Azure; set by
 # install.ps1; no key), or a connection string for local development (Azurite).

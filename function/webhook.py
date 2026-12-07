@@ -4,6 +4,10 @@ Settings (management UI > Settings > Webhook): ALERT_DELIVERY (email, both,
 webhook), WEBHOOK_URL (a secret), WEBHOOK_FORMAT (slack, teams, json). Only
 alerts go to the webhook; reports stay in email.
 
+WEBHOOK_MIN_SEVERITY (low, medium, high): an alert below it goes by email, and
+also to the webhook if the email fails. A notice with no severity is not
+affected.
+
 The monitor sends one HTTPS POST (no retry, 5-second connect and 10-second
 read timeout) and does not follow redirects. Before each POST it resolves the
 host name: every address must be public (no private, loopback, link-local, or
@@ -81,7 +85,15 @@ def _text_run(text: str, bold: bool = False) -> dict:
     return {"type": "RichTextBlock", "inlines": [run]}
 
 
-def payload(fmt: str, subject: str, text: str, link: str) -> dict:
+_RANK = {"low": 1, "medium": 2, "high": 3}
+
+
+def meets_minimum(severity: str) -> bool:
+    """True if ``severity`` ("high", "medium", "low") is at or above WEBHOOK_MIN_SEVERITY."""
+    return _RANK.get(severity, 0) >= _RANK.get(str(config.WEBHOOK_MIN_SEVERITY).lower(), 1)
+
+
+def payload(fmt: str, subject: str, text: str, link: str, severity: str = "") -> dict:
     """The JSON body for ``fmt``."""
     if fmt == "slack":
         lines = ([f"*{_slack_escape(subject)}*"] + ([_slack_escape(text)] if text else [])
@@ -98,10 +110,11 @@ def payload(fmt: str, subject: str, text: str, link: str) -> dict:
         return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
                                                     "content": card}]}
     return {"source": "m365-ato-monitor", "tenant": config.TENANT_LABEL or "", "subject": subject,
-            "text": text, "link": link, "sent_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            "severity": severity, "text": text, "link": link,
+            "sent_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
-def post(subject: str, text: str = "", link: str = "") -> tuple:
+def post(subject: str, text: str = "", link: str = "", severity: str = "") -> tuple:
     """POST one alert to WEBHOOK_URL. Return (True, "") or (False, a short reason)."""
     url = config.WEBHOOK_URL
     reason = check_url(url)
@@ -111,7 +124,7 @@ def post(subject: str, text: str = "", link: str = "") -> tuple:
         return False, "The webhook host does not resolve to a public address."
     fmt = config.WEBHOOK_FORMAT if config.WEBHOOK_FORMAT in FORMATS else "json"
     try:
-        resp = _http.post(url, data=json.dumps(payload(fmt, subject, text[:2000], link)),
+        resp = _http.post(url, data=json.dumps(payload(fmt, subject, text[:2000], link, severity)),
                           headers={"Content-Type": "application/json"}, timeout=_TIMEOUT, allow_redirects=False)
     except Exception as e:
         logging.error(f"Webhook not sent: {type(e).__name__}")
