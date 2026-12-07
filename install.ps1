@@ -1386,7 +1386,12 @@ function Get-ResourceOrNull([string[]]$ShowArgs) {
 function Set-RoleAssignment([string]$PrincipalId, [string]$Role, [string]$Scope, [string]$Label) {
     if ($DryRun -and $PrincipalId -like '00000000*') { Write-Change "Give $Label the role $Role"; return }
     # Not --assignee: az looks the principal up in Graph, which fails while a new one replicates.
-    $existing = @(Invoke-Az role assignment list --scope $Scope --role $Role --query "[?principalId=='$PrincipalId'].id")
+    try { $existing = @(Invoke-Az role assignment list --scope $Scope --role $Role --query "[?principalId=='$PrincipalId'].id") }
+    catch {
+        # A dry run does not make the resources, so the scope (for example the action group) can be missing.
+        if ($DryRun -and "$_" -match 'ResourceNotFound|ResourceGroupNotFound') { Write-Change "Give $Label the role $Role"; return }
+        throw
+    }
     if ($existing.Count) { return }
     Invoke-AzChange -What "Give $Label the role $Role" -Retry role assignment create --assignee-object-id $PrincipalId `
         --assignee-principal-type ServicePrincipal --role $Role --scope $Scope | Out-Null

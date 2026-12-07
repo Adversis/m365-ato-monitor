@@ -127,6 +127,7 @@ BeforeAll {
             '^storage account create' { $c.st = $true; $c.sharedKey = $line -match '--allow-shared-key-access true'; return Out @{} }
             '^storage account update' { $c.sharedKey = $line -match '--allow-shared-key-access true'; return Out @{} }
             '^role assignment list' {
+                if ((Value '--scope') -in @($c.missingScopes)) { return NotFound }
                 $want = if ((Value '--query') -match "principalId=='([^']+)'") { $Matches[1] } else { '' }
                 return Out @($c.roles | Where-Object { $_.scope -eq (Value '--scope') -and $_.role -eq (Value '--role') -and $_.principalId -eq $want } |
                     ForEach-Object { $_.id })
@@ -1363,6 +1364,23 @@ Describe 'Uninstall' {
         $DryRun = $false; $Yes = $false; $Name = 'm365-ato-monitor'; $SubscriptionId = ''
         { Remove-Monitor } | Should -Throw '*did not match*'
         Get-Calls '^group delete' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Role assignments in a dry run' {
+    BeforeEach { New-FakeAzure }
+
+    It 'plans the role when the scope does not exist yet' {
+        $global:Fake.Created.missingScopes = @('/subscriptions/sub-1/ag')
+        $DryRun = $true
+        $out = Set-RoleAssignment 'existing-sp' 'Monitoring Contributor' '/subscriptions/sub-1/ag' 'the monitor app' 6>&1
+        "$out" | Should -Match 'PLAN  Give the monitor app the role Monitoring Contributor'
+    }
+
+    It 'still fails on a missing scope in a real run' {
+        $global:Fake.Created.missingScopes = @('/subscriptions/sub-1/ag')
+        $DryRun = $false
+        { Set-RoleAssignment 'existing-sp' 'Monitoring Contributor' '/subscriptions/sub-1/ag' 'the monitor app' } | Should -Throw '*ResourceNotFound*'
     }
 }
 
