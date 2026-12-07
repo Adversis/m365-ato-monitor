@@ -281,3 +281,6 @@ def test_status_shows_queues_and_last_content():
         body = json.loads(status_check(req).get_body())
     assert body["queues"] == {"outbox": 1, "outbox_error": "", "pending_ip_checks": 0, "digest": 0}
     assert set(body["last_content_seen"]) == {"Audit.AzureActiveDirectory", "Audit.Exchange"}
+    # install.ps1 reads these for its summary. The default is off.
+    assert body["config"]["automatic_response"] == {"new_country": "none", "account_takeover": "none", "inbox_rules": False}
+    assert body["config"]["proxycheck_key_configured"] is False

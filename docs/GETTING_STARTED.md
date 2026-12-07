@@ -8,13 +8,18 @@ Use a Microsoft 365 commercial tenant. GCC, GCC High, DoD, and 21Vianet are outs
 
 ### Tools
 
+With [Azure Cloud Shell](https://shell.azure.com), you need none of these tools. See [Install from Azure Cloud Shell](#install-from-azure-cloud-shell).
+
+To install from your computer, you need the tools in the table.
+
+> [!CAUTION]
+> After an install from your computer, sign out of the Azure CLI. The installer asks at the end. The Azure CLI keeps your sign-in token in a file on the computer. Software that reads the file can act as your account. For a Global Administrator, that is control of the tenant. Azure Cloud Shell keeps no token on your computer.
+
 | Tool | Check | Install |
 |---|---|---|
 | PowerShell 7.2 or later | `pwsh --version` | Windows: `winget install --id Microsoft.PowerShell --source winget`. macOS: `brew install powershell` (not `--cask`). Linux: [Install PowerShell on Linux](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) |
 | Azure CLI 2.60 or later | `az version` | The installer asks to install it (Windows and macOS) or to upgrade it. To do it yourself: Windows: `winget install --id Microsoft.AzureCLI --source winget`. macOS: `brew install azure-cli`. Linux: [Install the Azure CLI on Linux](https://learn.microsoft.com/cli/azure/install-azure-cli-linux). Older version: `az upgrade` |
 | Git | `git --version` | To clone the repository. Windows: `winget install --id Git.Git --source winget`. macOS: `brew install git` |
-
-If you cannot install the tools, use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode.
 
 Run the commands in PowerShell 7 (`pwsh`). From bash or zsh, start the installer with `pwsh ./install.ps1`.
 
@@ -92,6 +97,20 @@ Subscriptions > the subscription > **Overview** > **Offer** shows the type (pay-
 
 Global Administrator covers all the Entra ID and Exchange roles. Without it, the smallest set is Privileged Role Administrator plus Exchange Administrator, or Privileged Role Administrator alone with `-MailSendScope tenant`.
 
+On a first install, the installer checks these roles before it makes a change. It shows the result as **Preflight** lines:
+
+| Line | What the installer reads |
+|---|---|
+| Azure role | Your permissions on the subscription: to create a resource group, and to create role assignments |
+| Entra ID role | Your active directory roles: Global Administrator or Privileged Role Administrator |
+| App registration | Whether the tenant lets users register applications. If it does not: your Application Developer, Application Administrator, or Global Administrator role |
+| Exchange role | Only with `-MailSendScope mailbox`: Exchange Administrator or Global Administrator |
+| Audit logging | Nothing. The installer cannot read this setting, so the line always shows `not verified`. Check it yourself: [Unified audit logging](#unified-audit-logging) |
+
+Each line shows `passed`, `failed`, or `not verified`. `not verified` means that the installer cannot read the value. If a line shows `failed`, the installer asks whether to continue. With `-Yes`, it continues. The installer reads the built-in roles only. If a custom role gives you the permission, continue. A role that is only eligible in Privileged Identity Management shows as `failed`. Activate it first.
+
+If the resource group of the monitor exists (a rerun or `-Update`), the installer shows no preflight.
+
 The monitor does not use your roles after the install. Assign the roles for the install and remove them after it, or with Privileged Identity Management (Entra ID P2) activate them only for the install. A later `-Update` grants nothing new if the permissions are already in place.
 
 ### Unified audit logging
@@ -112,7 +131,7 @@ Allow up to 60 minutes for the change to apply. If Exchange asks for `Enable-Org
 
 ### Azure region
 
-The Function App uses the Flex Consumption plan, which some regions do not have. The script checks the region and lists the regions that have it. To list them yourself:
+The Function App uses the Flex Consumption plan, which some regions do not have. If you give no `-Location`, the script shows the regions that have it and asks. The script also checks a region that you give. To list the regions yourself:
 
 ```powershell
 az functionapp list-flexconsumption-locations --query "[].name" -o tsv
@@ -166,9 +185,47 @@ Without a key, proxycheck.io allows 100 IP lookups per day. A free key allows 1,
 
 ## 2. Install
 
+### Install from Azure Cloud Shell
+
+Azure Cloud Shell is a terminal in the browser. It has PowerShell 7, the Azure CLI, and Git. It is signed in to Azure with your account. You install nothing on your computer.
+
+1. Open [https://shell.azure.com](https://shell.azure.com). Sign in with the account that installs.
+2. If Cloud Shell asks for the shell, select **PowerShell**.
+3. The first time, Cloud Shell shows **Getting started**. Make these choices. Then select **Apply**.
+
+   | Item | Choice | Why |
+   |---|---|---|
+   | **No storage account required** or **Mount storage account** | **No storage account required** | The installer needs no files from an earlier session. This choice makes nothing in your subscription and has no cost |
+   | Subscription | A subscription of the tenant | Cloud Shell needs one to start. The installer shows the subscription that it uses in the plan. Check it there |
+   | **Use an existing private virtual network** | Do not select it | It runs Cloud Shell in a virtual network of your organization. It needs a virtual network, Azure Relay (a paid service), and a storage account. The installer uses only public Microsoft addresses |
+
+   **Mount storage account** also works. It makes a resource group and a storage account in your subscription and keeps your files between sessions. The storage has a cost. To change the choice later, open **Settings** (the gear icon) in the Cloud Shell toolbar. Select **Reset user settings**, then **Reset**.
+
+4. Paste these commands:
+
+   ```powershell
+   git clone https://github.com/Adversis/m365-ato-monitor.git
+   cd m365-ato-monitor
+   ./install.ps1
+   ```
+
+5. Continue with step 1 of [Install with questions](#install-with-questions).
+
+These commands install the newest code. To install a release, use the lines at the top of the [release page](https://github.com/Adversis/m365-ato-monitor/releases/latest). They download the release, compare its SHA-256, and start the installer.
+
+Cloud Shell has these limits:
+
+| Limit | What to do |
+|---|---|
+| A session ends after 20 minutes with no input | If the session ends during the install, open Cloud Shell again. Then do steps 4 and 5 again. The installer checks what exists and continues |
+| With **No storage account required**, no files stay after the session | Download the code again in each new session. To check the monitor, use the `-Verify` command that the installer shows. It has the subscription ID |
+| With **Mount storage account**, the folder `m365-ato-monitor` stays | In a later session, `git clone` stops because the folder exists. Use `cd m365-ato-monitor` and `git pull` |
+| `-List` and `-UpdateAll` read a file in your home folder | In a new session, they show no installation. Use `./install.ps1 -Update` for each tenant |
+| Cloud Shell does not start in a new subscription | In the Azure portal, open **Subscriptions** > your subscription > **Resource providers**. Select `Microsoft.CloudShell`. Then select **Register** |
+
 ### Quick install
 
-To install with the defaults and no questions, paste these commands into PowerShell 7. Replace `security@contoso.com` with your [alert mailbox](#alert-mailbox). Then wait until the script prints `Done.`
+To install with the defaults and no questions, paste these commands into PowerShell 7. Replace `security@contoso.com` with your [alert mailbox](#alert-mailbox). Then wait until the script shows the **Summary**.
 
 ```powershell
 git clone https://github.com/Adversis/m365-ato-monitor.git
@@ -186,6 +243,7 @@ cd m365-ato-monitor
 | Installs a missing Azure CLI, and upgrades one older than 2.60 | It changes software on this computer (Windows: winget. macOS: Homebrew) | Install the Azure CLI before you start |
 | Uses the region `eastus` | The Azure resources are in East US | `-Location <region>` |
 | Uses the current subscription of the Azure CLI | If you have more than one subscription, check that it is the correct one: `az account show` | `-SubscriptionId <ID>` |
+| Does not sign out of the Azure CLI | On your computer, the sign-in token stays in a file. See the caution in [Tools](#tools) | Run `az logout` after the install. Or use Azure Cloud Shell |
 | Does not wait for the first monitor run | The self-test does not run, and the script does not offer the test email. The readiness shows these lines as not checked | Run `./install.ps1 -Verify` about 10 minutes later |
 
 The script still needs you in these cases:
@@ -207,9 +265,12 @@ If the Azure CLI is missing or too old, the script first asks to install or upgr
 The script uses your Azure CLI sign-in or opens a browser to sign in. To select a different tenant, pass `-Tenant <domain>`.
 
 1. Answer the questions: the region, the alert mailbox, how the monitor sends email, and the response permissions. The installer does not ask for a value that you give as a parameter.
-2. Review the tenant, subscription, alert mailbox, and permissions in the plan.
-3. Answer the **Continue?** prompt.
-4. If you chose the alert mailbox only, open the Exchange Online sign-in URL that the installer prints. Enter the code. Use an account in the tenant shown in the plan.
+2. On a first install, read the **Preflight** lines. If a line shows `failed`, see [Roles for the person who installs](#roles-for-the-person-who-installs).
+3. Review the tenant, subscription, alert mailbox, and permissions in the plan.
+4. At **Continue?**, press Enter to continue. To stop with no change, type `n`.
+5. If you chose the alert mailbox only, open the Exchange Online sign-in URL that the installer prints. Enter the code. Use an account in the tenant shown in the plan.
+6. On your computer, the installer asks **Sign out of the Azure CLI now?** at the end. Press Enter to sign out. A later `./install.ps1 -Verify` opens the sign-in again.
+7. Read the **Summary**. It shows the management UI address, how the monitor sends email, the response actions, the automatic response, and the proxycheck.io key.
 
 #### How the monitor sends email
 
@@ -217,8 +278,8 @@ On a first install, the installer asks how the monitor can send email:
 
 | Answer | Parameter | Result |
 |---|---|---|
-| `1`, or Enter | `-MailSendScope tenant` | Graph `Mail.Send`: the app can send as every mailbox in the tenant. There is no other sign-in |
-| `2` | `-MailSendScope mailbox` | The app can send only as the alert mailbox. This needs one more sign-in during the install: Exchange Online, with a URL and a code (a device code). You need Exchange Administrator or Global Administrator. A Conditional Access policy can block a device code sign-in. The monitor sends a "Device code sign-in" alert for this sign-in. That alert is expected |
+| `1`, or Enter | `-MailSendScope tenant` | Fastest. Higher risk: the app can send as any user of the tenant (Graph `Mail.Send`). There is no other sign-in |
+| `2` | `-MailSendScope mailbox` | Tightly scoped: the app can send only as the alert mailbox. This needs one more sign-in during the install: Exchange Online, with a URL and a code (a device code). You need Exchange Administrator or Global Administrator. A Conditional Access policy can block a device code sign-in. The monitor sends a "Device code sign-in" alert for this sign-in. That alert is expected |
 
 To install with no Exchange Online module and no Exchange Online sign-in, use answer 1 or `-MailSendScope tenant`. If the Exchange Online step is in progress, press Ctrl+C. Then run the script again with `-MailSendScope tenant`.
 

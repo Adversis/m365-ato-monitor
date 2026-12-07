@@ -30,9 +30,9 @@ An Azure Function reads the unified audit log with a managed identity. It checks
 - A Microsoft 365 commercial tenant with [unified audit logging](docs/GETTING_STARTED.md#unified-audit-logging) on.
 - An Azure subscription in the same tenant and a region with Flex Consumption.
 - An alert mailbox in the tenant: a licensed mailbox or a shared mailbox (free). It is not the account that installs. See [Alert mailbox](#alert-mailbox).
-- PowerShell 7.2 or later. Windows PowerShell 5.1, which comes with Windows, is not sufficient.
-- Azure CLI 2.60 or later. If it is missing or too old, the installer asks to install or upgrade it.
-- As an alternative to both tools, use [Azure Cloud Shell](https://shell.azure.com) in PowerShell mode.
+- A place to run the installer:
+  - [Azure Cloud Shell](https://shell.azure.com), in the browser. You install nothing on your computer.
+  - Or your computer, with PowerShell 7.2 or later and Azure CLI 2.60 or later. Windows PowerShell 5.1, which comes with Windows, is not sufficient. If the Azure CLI is missing or too old, the installer asks to install or upgrade it.
 - An account with the [required Azure and Entra roles](docs/GETTING_STARTED.md#roles-for-the-person-who-installs). This account installs. It needs no mailbox.
 
 ### Alert mailbox
@@ -55,6 +55,33 @@ Details: [Create a shared mailbox](https://learn.microsoft.com/microsoft-365/adm
 
 ## Install
 
+### In Azure Cloud Shell
+
+Azure Cloud Shell is a terminal in the browser. It has PowerShell 7, the Azure CLI, and Git, and it is signed in to Azure. You install nothing on your computer.
+
+1. Open [Azure Cloud Shell](https://shell.azure.com). Sign in with the account that installs.
+2. Select **PowerShell**.
+3. The first time, Cloud Shell shows **Getting started**. Select **No storage account required** and your subscription. Do not select **Use an existing private virtual network**. Then select **Apply**.
+4. Paste these commands:
+
+   ```powershell
+   git clone https://github.com/Adversis/m365-ato-monitor.git
+   cd m365-ato-monitor
+   ./install.ps1
+   ```
+
+5. Answer the questions. To use the default in the brackets, press Enter.
+6. Check the preflight lines and the plan. Then answer **Continue?**.
+
+Cloud Shell ends a session after 20 minutes with no input, and it keeps no files. If the session ends during the install, do the steps again. The installer checks what exists and continues. See [Install from Azure Cloud Shell](docs/GETTING_STARTED.md#install-from-azure-cloud-shell).
+
+To install a release, use the lines at the top of the [release page](https://github.com/Adversis/m365-ato-monitor/releases/latest). They also compare the SHA-256 of the download.
+
+### On your computer
+
+> [!CAUTION]
+> After an install from your computer, sign out of the Azure CLI. The installer asks at the end. The Azure CLI keeps your sign-in token in a file on the computer. Software that reads the file can act as your account. For a Global Administrator, that is control of the tenant. Azure Cloud Shell keeps no token on your computer.
+
 1. Install PowerShell 7. On Windows:
 
    ```powershell
@@ -75,9 +102,22 @@ Details: [Create a shared mailbox](https://learn.microsoft.com/microsoft-365/adm
 
    To install with the defaults and no questions, use `./install.ps1 -AdminEmail security@contoso.com -Yes`. With `-Yes`, the installer does not wait for you to check the plan. It gives the app `Mail.Send` for every mailbox and the response permissions. Read [Quick install](docs/GETTING_STARTED.md#quick-install) before you use it.
 
-On a first install, the installer asks how the monitor can send email. The default is as every mailbox in the tenant (Graph `Mail.Send`). The default needs no Exchange Online module and no other sign-in. The other choice is as the alert mailbox only. It needs the ExchangeOnlineManagement module, one more sign-in to Exchange Online with a device code, and the Exchange Administrator or Global Administrator role.
+### What the installer asks and checks
 
-Check the tenant, mailbox, and permissions in the plan before you continue. Use `-DryRun` to preview the changes. Follow [Getting Started](docs/GETTING_STARTED.md) for each step and for troubleshooting.
+The installer asks for the Azure region and the alert mailbox. It does not ask for a value that you give as a parameter.
+
+On a first install, the installer asks how the monitor can send email:
+
+| Choice | Result |
+|---|---|
+| 1 (the default) | As any mailbox in the tenant (Graph `Mail.Send`). Fastest. Higher risk: the app can send as any user |
+| 2 | As the alert mailbox only. Tightly scoped. It adds one sign-in to Exchange Online, which needs Exchange Administrator or Global Administrator |
+
+On a first install, the installer also checks your Azure and Entra ID roles before it makes a change (the preflight). If a line shows `failed`, the installer asks whether to continue.
+
+Check the tenant, mailbox, and permissions in the plan before you continue. At **Continue?**, Enter continues.
+
+The install ends with a summary: the management UI address, how the monitor sends email, the response actions, the automatic response, and the proxycheck.io key. Use `-DryRun` to preview the changes. Follow [Getting Started](docs/GETTING_STARTED.md) for each step and for troubleshooting.
 
 ### Install in another tenant
 

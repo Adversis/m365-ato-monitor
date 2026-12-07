@@ -3,7 +3,9 @@
 # "v<VERSION>" and creates a release with generated notes. Installed monitors
 # read the latest release once a day and show "Update available" (they never
 # install code themselves). A version that already has a release is skipped.
-# The release has a source archive. In a public repository, the archive also
+# The release has a source archive and its SHA-256. The release notes start
+# with the lines that download the archive in Azure Cloud Shell, compare the
+# SHA-256, and start install.ps1. In a public repository, the archive also
 # gets a signed build provenance attestation (gh attestation verify). Private
 # repositories need GitHub Enterprise Cloud for attestations.
 # No Azure credentials.
@@ -78,6 +80,38 @@ jobs:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
           TAG: ${{ steps.version.outputs.tag }}
         run: cp "$BUNDLE" "m365-ato-monitor-$TAG.tar.gz.intoto.jsonl"
+      # The third line of the block is one "if" on purpose. A terminal can run pasted
+      # lines one at a time, and a failed check on its own line would not stop the next lines.
+      - name: Write the checksum and the install notes
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          file="m365-ato-monitor-$TAG.tar.gz"
+          sha256sum "$file" > "$file.sha256"
+          hash=$(cut -d' ' -f1 "$file.sha256")
+          cat > install-notes.md <<'EOF'
+          ## Install from Azure Cloud Shell
+
+          You need no tools on your computer. Open https://shell.azure.com and select **PowerShell**. The first time, select **No storage account required** and your subscription. Do not select **Use an existing private virtual network**. Then select **Apply**.
+
+          Paste these lines. They download this release, compare its SHA-256 with the value below, and start the installer.
+
+          ```powershell
+          $file = 'm365-ato-monitor-@TAG@.tar.gz'
+          Invoke-WebRequest "@URL@/$file" -OutFile $file
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -eq '@HASH@') { tar -xzf $file; cd m365-ato-monitor-@TAG@; ./install.ps1 } else { Write-Host 'Stop. The file does not match the SHA-256 of this release.' -ForegroundColor Red }
+          ```
+
+          To update an installation, change `./install.ps1` to `./install.ps1 -Update` in the last line.
+
+          SHA-256 of `m365-ato-monitor-@TAG@.tar.gz`: `@HASH@`
+
+          EOF
+          sed -i -e "s|@TAG@|$TAG|g" -e "s|@HASH@|$hash|g" \
+            -e "s|@URL@|$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG|g" install-notes.md
+          cat install-notes.md
+      # --notes-file with --generate-notes: the generated notes come after the file's text.
       - name: Publish the release
         if: steps.existing.outputs.exists != 'true'
         env:
@@ -85,4 +119,4 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$TAG" --generate-notes m365-ato-monitor-"$TAG".tar.gz*
+            --title "$TAG" --notes-file install-notes.md --generate-notes m365-ato-monitor-"$TAG".tar.gz*
