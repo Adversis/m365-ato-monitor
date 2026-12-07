@@ -971,7 +971,9 @@ def posture(now: datetime = None) -> list:
                  "./install.ps1 -MailSendScope mailbox as shown (the word \"mailbox\", not an address).",
                  scope != "mailbox"))
     if config.ALERT_DELIVERY == "webhook" and config.WEBHOOK_URL:
-        rows.append(("Alert delivery", "Webhook only. Alerts go by email only when the webhook fails. "
+        rows.append(("Alert delivery", "Webhook only. Alerts go by email only when the webhook fails"
+                     + (f" or the alert is below {config.WEBHOOK_MIN_SEVERITY}. "
+                        if config.WEBHOOK_MIN_SEVERITY in ("medium", "high") else ". ") +
                      "Changes in the management UI still go by email.", True))
     labels = dict(settings_mod.ALERT_TYPES)
     off = [labels.get(t, t) for t in sorted(config.ALERTS_OFF)]
@@ -1495,6 +1497,24 @@ def recipients(subject: str) -> list:
     return out
 
 
+# "[M365 Alert] HIGH: ...", with an optional "[SELF-TEST] ". Anchored at the start: text from an audit
+# record later in the subject (a rule name) cannot set the severity.
+_SEVERITY_IN_SUBJECT = re.compile(re.escape(ALERT_TAG) + r" (?:\[SELF-TEST\] )?(HIGH|MEDIUM|LOW): ")
+
+
+def subject_severity(subject: str) -> str:
+    """"high", "medium" or "low" from an alert subject ("[M365 Alert] HIGH: ..."), or "" if it has none."""
+    m = _SEVERITY_IN_SUBJECT.match(subject)
+    return m.group(1).lower() if m else ""
+
+
+def _post_webhook(subject: str, summary: str, link: str, severity: str) -> tuple:
+    """POST an alert to the webhook and record the result in the email journal."""
+    sent, reason = webhook.post(subject, summary, link or ui_url(), severity)
+    admin_store.record_email(subject, "webhook sent" if sent else f"webhook failed ({reason})"[:60])
+    return sent, reason
+
+
 def _deliver(subject: str, body_html: str, outbox, summary: str = "", link: str = "",
              always_email: bool = False) -> bool:
     """Send now, or put the message in the outbox. True if sent or queued.
@@ -1504,14 +1524,20 @@ def _deliver(subject: str, body_html: str, outbox, summary: str = "", link: str 
     failed webhook falls back to email. ``always_email``: the notices of changes in the management
     UI also go by email with "webhook" only, so that a change of the delivery settings cannot hide
     itself. Records each result in the email journal.
+
+    An alert below WEBHOOK_MIN_SEVERITY goes by email. If the email fails, the alert also goes to the
+    webhook, and the email is still queued.
     """
+    severity = subject_severity(subject)
     subject = labeled(subject)
     mode = config.ALERT_DELIVERY if subject.startswith(ALERT_TAG) and config.WEBHOOK_URL else "email"
+    below_minimum = mode != "email" and bool(severity) and not webhook.meets_minimum(severity)
+    if below_minimum:
+        mode = "email"
     if always_email and mode == "webhook":
         mode = "both"
     if mode in ("both", "webhook"):
-        sent, reason = webhook.post(subject, summary, link or ui_url())
-        admin_store.record_email(subject, "webhook sent" if sent else f"webhook failed ({reason})"[:60])
+        sent, reason = _post_webhook(subject, summary, link, severity)
         if mode == "webhook":
             if sent:
                 return True
@@ -1519,9 +1545,12 @@ def _deliver(subject: str, body_html: str, outbox, summary: str = "", link: str 
     if _send_email(subject, body_html):
         admin_store.record_email(subject, "sent")
         return True
+    posted = below_minimum and _post_webhook(subject, summary, link, severity)[0]
+    if posted:
+        logging.error(f"Email not sent ({_last_send_error or 'no reason'}): the alert went to the webhook")
     if outbox is None or len(body_html) > _MAX_QUEUED_BODY_CHARS:
         admin_store.record_email(subject, "failed")
-        return False
+        return posted
     row_key = hashlib.sha256((subject + body_html).encode("utf-8")).hexdigest()[:32]
     try:
         outbox.upsert_entity({
@@ -1535,7 +1564,7 @@ def _deliver(subject: str, body_html: str, outbox, summary: str = "", link: str 
     except Exception as e:
         logging.error(f"Email not queued: {type(e).__name__}: {subject}")
         admin_store.record_email(subject, "failed")
-        return False
+        return posted
     logging.warning(f"Email queued in outbox for retry: {subject}")
     admin_store.record_email(subject, "queued")
     return True

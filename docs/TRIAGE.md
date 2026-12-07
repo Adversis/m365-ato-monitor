@@ -515,7 +515,11 @@ Subject: `[M365 Alert] MEDIUM: App credential - <user>`. Email title: "App crede
 - Compare: Which permissions does the app have (Entra admin center > Enterprise applications > the app > Permissions)? Is the person who added the credential an owner or developer of the app?
 - A credential on a service principal does not show in App registrations > Certificates & secrets. Use Microsoft Graph PowerShell (read-only): `Get-MgServicePrincipal -ServicePrincipalId <id> | Format-List PasswordCredentials,KeyCredentials`.
 
-**Common benign causes.** A planned secret rotation. A developer sets up an integration. The live test (test AppSecret).
+**SAML signing certificates.** The alert can say that the new keys have the form of a SAML signing certificate: a `KeyUsage=Sign` key (`X509CertAndPassword`) and its public half (`AsymmetricX509Cert`, `KeyUsage=Verify`) with the same name. An attacker who can change the app can add the same keys with their own private key. Whoever has the private key can sign in as the app. If the app trusts the certificate, they can also sign in to the app as any user. Setting up or renewing SAML single sign-on also adds such keys.
+- Confirm with the person who made the change that they set up or renewed single sign-on for the app. The app's settings are in Entra admin center > Enterprise applications > the app > Single sign-on.
+- If nobody did, treat it as any other app credential.
+
+**Common benign causes.** A planned secret rotation. A developer sets up an integration. SAML single sign-on set up or renewed for an enterprise app. The live test (test AppSecret).
 
 **If real.** Delete the credential. Find what the app accessed: Microsoft Purview > Audit. Review the app's permissions. [Contain the account](#contain-an-account) that added the credential.
 

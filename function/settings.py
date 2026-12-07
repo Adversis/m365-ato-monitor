@@ -140,7 +140,7 @@ SETTINGS = (
     Setting("ALERT_DELIVERY", "webhook", "Send alerts by",
             "Where each alert goes. Reports (weekly, monthly, starting state) and the notices of changes "
             "in the management UI always go by email. With \"Webhook only\", an alert goes by email when "
-            "the webhook fails.",
+            "the webhook fails or when it is below the lowest severity sent to the webhook.",
             "choice", choices=(("email", "Email only"), ("both", "Email and webhook"),
                                ("webhook", "Webhook only (email if the webhook fails)")),
             risky=("webhook",)),
@@ -151,8 +151,14 @@ SETTINGS = (
             "from the Overview page.", "secret"),
     Setting("WEBHOOK_FORMAT", "webhook", "Webhook message format",
             "Slack: a text message. Microsoft Teams: an Adaptive Card for a Workflows webhook. JSON: the "
-            "fields subject, text, link, tenant, and sent_at, for other services.",
+            "fields subject, severity, text, link, tenant, and sent_at, for other services.",
             "choice", choices=(("slack", "Slack"), ("teams", "Microsoft Teams (Workflows)"), ("json", "JSON"))),
+    Setting("WEBHOOK_MIN_SEVERITY", "webhook", "Lowest severity sent to the webhook",
+            "Alerts below this severity go by email, and also to the webhook if the email fails. Low "
+            "sends every alert. A digest of sign-ins is medium, or high if one sign-in in it is high. "
+            "Notices with no severity (for example a settings change) are not affected.",
+            "choice", choices=(("low", "Low (every alert)"), ("medium", "Medium and high"), ("high", "High only")),
+            risky=("medium", "high")),
 
     Setting("PROXYCHECK_API_KEY", "signin", "proxycheck.io API key",
             "A free key from proxycheck.io gives 1,000 IP lookups per day (100 without a key). The key is "

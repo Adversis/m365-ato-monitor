@@ -238,9 +238,9 @@ The responder rejects failed sign-ins that do not prove the password, independen
 
 All app emails go through Graph sendMail from `ADMIN_EMAIL` to `ADMIN_EMAIL`. Alert emails (`[M365 Alert]`) also go to `ALERT_RECIPIENTS`. Reports (`[M365 Monitor]`) also go to `REPORT_RECIPIENTS`. With `TENANT_LABEL`, the subject starts `[M365 Alert][<label>]`. If Graph refuses an alert, the alert goes to the `outbox` queue. Each run sends it again, for up to 7 days. The Azure Monitor alerts go through an action group. They do not use the app's credentials.
 
-With a webhook (`webhook.py`, `ALERT_DELIVERY` both or webhook), each alert also goes, or only goes, to `WEBHOOK_URL`. The monitor sends one HTTPS POST to port 443, with no retry and no redirects. The timeouts are 5 seconds to connect and 10 seconds to read. Every resolved address must be public.
+With a webhook (`webhook.py`, `ALERT_DELIVERY` both or webhook), each alert at or above `WEBHOOK_MIN_SEVERITY` also goes, or only goes, to `WEBHOOK_URL`. The monitor sends one HTTPS POST to port 443, with no retry and no redirects. The timeouts are 5 seconds to connect and 10 seconds to read. Every resolved address must be public.
 
-Slack text escapes `& < >`, and the Teams card uses plain TextRun elements. So names from audit records (rule and app names) cannot add mentions or links. With "webhook only", a failed webhook sends the alert by email. Reports and the notices of changes in the management UI always go by email.
+Slack text escapes `& < >`, and the Teams card uses plain TextRun elements. So names from audit records (rule and app names) cannot add mentions or links. With "webhook only", a failed webhook sends the alert by email. An alert below `WEBHOOK_MIN_SEVERITY` goes by email, and also to the webhook if the email fails. Reports and the notices of changes in the management UI always go by email.
 
 ## Resilience
 
