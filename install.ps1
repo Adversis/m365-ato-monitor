@@ -902,7 +902,10 @@ function Set-Application([string]$DisplayName, [hashtable]$Properties) {
 # Entra admin center > Enterprise applications.
 $script:SpTags = @('WindowsAzureActiveDirectoryIntegratedApp', $script:Tag)
 
-function Set-ServicePrincipal([string]$AppId, [bool]$AssignmentRequired) {
+# Not Set-ServicePrincipal: Exchange Online has a cmdlet with that name. When the installer is started
+# as a script file (`pwsh ./install.ps1`), Connect-ExchangeOnline imports it, and
+# Disconnect-ExchangeOnline removes the name and this function with it.
+function Set-AppServicePrincipal([string]$AppId, [bool]$AssignmentRequired) {
     if ($DryRun -and $AppId -like '00000000*') {
         Write-Change 'Create the service principal of the new app registration'
         return Set-New ([pscustomobject]@{ id = '00000000-0000-0000-0000-000000000000' })
@@ -962,7 +965,7 @@ function Set-MonitorApp([string[]]$GraphRoles, [string]$IdentityPrincipalId, [st
            resourceAccess = @($GraphRoles | ForEach-Object { @{ id = (Get-AppRoleId $graphSp $_); type = 'Role' } }) }
     )
     $app = Set-Application $script:N.AppReg @{ requiredResourceAccess = $access }
-    $sp = Set-ServicePrincipal $app.appId $false
+    $sp = Set-AppServicePrincipal $app.appId $false
     Write-Ok "Monitor app: $($app.appId)"
 
     # Federated credential: the managed identity is the app's only credential.
@@ -1176,7 +1179,7 @@ function Set-AdminUiApp([string]$HostName, [string[]]$Admins) {
     }
     # No assignment required: any user of the tenant can sign in. The function decides who has access:
     # the Monitor.Admin role, or the users and directory roles in Settings > Management UI access.
-    $sp = Set-ServicePrincipal $app.appId $false
+    $sp = Set-AppServicePrincipal $app.appId $false
 
     # Delegated User.Read for all users (sign-in only).
     $grants = @(if (Test-New $sp) { @() } else {
