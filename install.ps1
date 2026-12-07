@@ -54,8 +54,10 @@
 
 .PARAMETER ResponsePermissions
     yes: grant the Graph permissions for revoke sessions, block sign-in, and
-    turn off inbox rules now. The actions stay off until you turn them on in
-    the management UI. no: email only. ask (default): ask.
+    turn off inbox rules now. Management UI admins can use them from the
+    buttons on the user page. No management UI setting turns the buttons
+    off. The automatic response stays off until you turn it on in the
+    management UI. no: email only. ask (default): ask.
 
 .PARAMETER MailSendScope
     tenant (default): Graph Mail.Send for every mailbox. The app can send as
@@ -124,7 +126,8 @@
 .PARAMETER Yes
     Do not ask questions. Use the parameters and the defaults: the region
     eastus, Mail.Send for every mailbox (-MailSendScope tenant), and the
-    response permissions (they stay off until you turn them on). If the Azure
+    response permissions (for the buttons on the user page, and for the
+    automatic response when you turn it on). If the Azure
     CLI is missing or too old, install or upgrade it with no question. The
     script does not wait for the first monitor run: run -Verify later.
 
@@ -1998,7 +2001,7 @@ function Install-Monitor {
         default {
             if ($existing.ContainsKey('RESPONSE_PERMISSIONS')) { $existing['RESPONSE_PERMISSIONS'] -eq 'true' }
             elseif ($Yes) { $true }
-            else { (Read-Default 'Grant the permissions for revoke sessions, block sign-in, and turn off inbox rules now? They stay off until you turn them on in the UI. (Y/n)' 'Y') -match '^(y|yes)$' }
+            else { (Read-Default 'Grant the permissions for revoke sessions, block sign-in, and turn off inbox rules now? Management UI admins can use them from the user page. The automatic response stays off until you turn it on in the UI. (Y/n)' 'Y') -match '^(y|yes)$' }
         }
     }
     $graphRoles = @($script:GraphRolesBase)
@@ -2340,8 +2343,9 @@ Options:
                              (a URL and a code). A first install asks. Type the word tenant or
                              mailbox, not an address.
   -ResponsePermissions <a>   ask (default), yes, or no: the permissions for revoke sessions,
-                             block sign-in, and turn off inbox rules. They stay off until you
-                             turn them on in the management UI.
+                             block sign-in, and turn off inbox rules. Management UI admins can
+                             use them from the user page. The automatic response stays off until
+                             you turn it on in the management UI.
   -UiAdmins <upn>,<upn>      More management UI admins. You get the role automatically.
   -UiSessionHours <1-24>     How long a management UI sign-in lasts. Default: 8 hours. Later runs
                              keep the value.

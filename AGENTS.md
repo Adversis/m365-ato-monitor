@@ -108,7 +108,7 @@ An assistant runs it in two calls:
 Before the preview, ask the person for:
 
 - The alert mailbox and the region.
-- The response permissions. `yes` grants them now. The actions stay off until the person turns them on in the management UI. `no` gives email only.
+- The response permissions. `yes` grants them now. Management UI admins can then use the buttons on the user page. No management UI setting turns these off; only `-ResponsePermissions no` does. The automatic response stays off until the person turns it on in the management UI. `no` gives email only.
 - The Mail.Send scope. See [Limit Mail.Send](docs/HOW_TO.md#limit-mailsend-to-the-alert-mailbox).
   - `-MailSendScope tenant` (default): Graph `Mail.Send` for every mailbox. There is no other sign-in. Code that runs as the app can send mail as any user.
   - `mailbox`: the alert mailbox only, through the Exchange group `<name>-senders`. The person needs Exchange Administrator or Global Administrator. For the Exchange Online sign-in, the script shows a URL and a code (a device code). The person opens the URL in any browser, also on another computer. This works in SSH and Cloud Shell. The monitor sends a "Device code sign-in" alert for that sign-in. This alert is expected.
@@ -275,7 +275,7 @@ Use the field names from a real record (Microsoft Purview > Audit > export) or f
   - `ActivityFeed.Read` (Office 365 Management APIs).
   - Graph application roles, always: `User.ReadBasic.All`, `MailboxSettings.Read`, `AuditLogsQuery.Read.All`, `RoleManagement.Read.Directory` (directory roles for management UI access), and `Application.Read.All` (which tenant owns an acting app).
   - `Mail.Send` with `-MailSendScope tenant` (the default). With `mailbox`, the app has no Graph `Mail.Send`: Exchange Online RBAC for Applications grants "Application Mail.Send" for the members of the group `<name>-senders`.
-  - With the response permissions (the script asks, and the default is yes): `User.RevokeSessions.All`, `User.EnableDisableAccount.All`, `User.Read.All`, and `MailboxSettings.ReadWrite` (replaces `MailboxSettings.Read`). The responses stay off until they are turned on in the management UI.
+  - With the response permissions (the script asks, and the default is yes): `User.RevokeSessions.All`, `User.EnableDisableAccount.All`, `User.Read.All`, and `MailboxSettings.ReadWrite` (replaces `MailboxSettings.Read`). Management UI admins can use them from the buttons on the user page. No management UI setting turns these off; only `-ResponsePermissions no` does. The automatic response stays off until it is turned on in the management UI.
   - Azure RBAC for the monitor app: Monitoring Reader on Application Insights and Monitoring Contributor on the action group.
   - Azure RBAC for the managed identity: Storage Blob Data Owner and Storage Table Data Contributor on the storage account, and Monitoring Metrics Publisher on Application Insights.
 - Credential: a user-assigned managed identity, which is the only credential of the app registration (federated identity credential). No client secret, no storage key. Nothing expires or needs rotation.

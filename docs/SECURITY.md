@@ -61,7 +61,7 @@ The monitor sends IP addresses to proxycheck.io. The optional update check sends
 | Health alert action group | Monitoring Contributor | Azure RBAC | Always | Set the action group email when the alert mailbox changes in the management UI. Scoped to that one action group |
 | Storage account | Storage Blob Data Owner, Storage Table Data Contributor | Azure RBAC (managed identity) | Always | The Functions host (timers, code package) and the app's tables |
 
-`install.ps1` grants the response permissions only if you answer yes (default) or use `-ResponsePermissions yes`. The responses stay off until you turn them on in the management UI. `-ResponsePermissions no` removes them.
+`install.ps1` grants the response permissions only if you answer yes (default) or use `-ResponsePermissions yes`. Management UI admins can use them from the buttons on the user page (Revoke sessions, Block sign-in, Unblock sign-in, Turn off or Turn on a rule). No management UI setting turns these buttons off. The automatic response stays off until you turn it on in the management UI. `-ResponsePermissions no` removes the permissions.
 
 Graph `Mail.Send` (Application) lets the app send as any mailbox in the tenant. The default install grants it. The other option needs an Exchange Online sign-in with a device code and the Exchange Administrator role. For this reason, a first install asks which one to use. With `-MailSendScope mailbox`, the app does not get Graph `Mail.Send`: Exchange Online limits the app to the members of one group, which the app cannot change ([How-To](HOW_TO.md#limit-mailsend-to-the-alert-mailbox)). You can change an installation to `mailbox` at any time.
 
