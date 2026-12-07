@@ -4,7 +4,7 @@ How to run the tests and the checks that CI runs.
 
 ## Dev container (recommended)
 
-The dev container pins Python, PowerShell, Pester, Azure CLI, and Node.js. It requires Docker.
+The dev container pins Python, PowerShell, Pester, PSScriptAnalyzer, Azure CLI, and Node.js. It requires Docker.
 
 - In VS Code, open the repository. Select **Reopen in Container**.
 - From a terminal, run `make docker-check` to build the image and run the checks. Use `make docker-shell` for a shell.
@@ -24,7 +24,7 @@ make check          # all linters and tests: what CI runs
 make setup          # without the container: create the venv and install dependencies (Python 3.12)
 make test           # run the offline Python tests (no Azure access)
 make test-install   # run the Pester tests of install.ps1 with a fake az (no Azure access)
-make lint           # check Python, JavaScript, and PowerShell (pyflakes if installed)
+make lint           # check Python, JavaScript, and PowerShell (pyflakes and PSScriptAnalyzer if installed)
 make dev            # run the function locally (needs Azure Functions Core Tools and credentials)
 make install        # install or repair the monitor in Azure (./install.ps1)
 make deploy         # deploy the code of this folder (./install.ps1 -Update)
@@ -39,7 +39,7 @@ CI (`.github/workflows/ci.yml`) runs on each pull request, on each push to `main
 | Python tests and lint | `pytest`, `py_compile`, pyflakes, `node --check` (Python 3.12, as in Azure) |
 | Dependency audit | `pip-audit` on `function/requirements.txt` |
 | Static analysis (bandit) | Python security checks |
-| PowerShell (install.ps1) | PowerShell parser for the `.ps1` files; Pester tests of `install.ps1` with a fake `az` |
+| PowerShell (install.ps1) | PowerShell parser for the `.ps1` files; PSScriptAnalyzer security rules for `install.ps1` and `scripts/*.ps1`; Pester tests of `install.ps1` with a fake `az` |
 | Workflow security (zizmor) | Injection, unpinned actions, and token permissions in `.github` |
 
 A second workflow (`.github/workflows/devcontainer.yml`) builds the dev container and runs `make check` in it. It runs when the container or its inputs change, and on the 1st of each month. As a result, CI finds early a pinned download that changes or disappears. Dependabot updates the base image.

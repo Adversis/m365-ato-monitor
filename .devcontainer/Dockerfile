@@ -2,8 +2,8 @@
 #
 # The same tool versions for every developer and for CI:
 #   Python 3.12 (the Function App runtime), PowerShell 7 with Pester 5
-#   (install.ps1 and its tests), the Azure CLI, Node.js (JavaScript syntax
-#   check), make, git.
+#   and PSScriptAnalyzer (install.ps1, its tests, and its security rules),
+#   the Azure CLI, Node.js (JavaScript syntax check), make, git.
 #
 # Use it from VS Code ("Reopen in Container"), or without VS Code:
 #   make docker-check     build the image, then run all linters and tests in it
@@ -20,6 +20,8 @@ ARG PWSH_SHA256_X64=1da6d6d6035d651f20e70ddee7c4c15ac6ab8b9fb40ee92240d91263f28a
 ARG PWSH_SHA256_ARM64=02eb9991af447c7e7fe881acde195961afd397c40b8eb1c2b3856b84ec2d85f2
 # Pester: https://www.powershellgallery.com/packages/Pester (CI uses 5.x)
 ARG PESTER_VERSION=5.9.0
+# PSScriptAnalyzer: https://www.powershellgallery.com/packages/PSScriptAnalyzer (CI uses 1.x)
+ARG PSSA_VERSION=1.25.0
 # Azure CLI: https://pypi.org/project/azure-cli/ (install.ps1 needs 2.60 or later)
 ARG AZ_CLI_VERSION=2.91.0
 
@@ -50,10 +52,11 @@ RUN set -eu; \
     ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh; \
     rm /tmp/pwsh.tar.gz
 
-# Pester for all users (the container can run as any user ID).
+# Pester and PSScriptAnalyzer for all users (the container can run as any user ID).
 # -TrustRepository: no prompt (a build cannot answer one). Stop at the first error.
 RUN pwsh -NoLogo -NoProfile -Command \
-    "\$ErrorActionPreference = 'Stop'; Install-PSResource -Name Pester -Version '${PESTER_VERSION}' -Scope AllUsers -TrustRepository -Quiet; Import-Module Pester -RequiredVersion '${PESTER_VERSION}'"
+    "\$ErrorActionPreference = 'Stop'; Install-PSResource -Name Pester -Version '${PESTER_VERSION}' -Scope AllUsers -TrustRepository -Quiet; Import-Module Pester -RequiredVersion '${PESTER_VERSION}'; \
+     Install-PSResource -Name PSScriptAnalyzer -Version '${PSSA_VERSION}' -Scope AllUsers -TrustRepository -Quiet; Import-Module PSScriptAnalyzer -RequiredVersion '${PSSA_VERSION}'"
 
 # Azure CLI in its own virtual environment, so its packages do not change the app's packages.
 RUN python -m venv /opt/az \
