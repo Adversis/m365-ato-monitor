@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- `install.ps1` names the subscription of the run in each `az` call that works on a subscription (`--subscription`). Before, those calls used the default subscription of the Azure CLI. Another terminal can change that default while the script runs.
 - CI runs the PSScriptAnalyzer security rules on `install.ps1` and `scripts/*.ps1`. The dev container pins PSScriptAnalyzer 1.25.0.
 - CodeQL also checks the GitHub Actions workflows.
 - New tests with records that an attacker can make (`tests/test_must_alert.py`). Each must alert. The first two: an allowed sender domain that starts with `-`, and a real record of a SAML signing certificate added to an app.

@@ -262,6 +262,10 @@ function Stop-Install([string]$Text, [string]$Fix = '') {
 # Azure CLI wrappers
 # -----------------------------------------------------------------------------
 
+# az command groups that do not work on one subscription: the CLI itself, the sign-in, Entra ID,
+# and az rest (an Azure Resource Manager URL names its subscription; Graph has none).
+$script:AzNoSubscription = @('account', 'ad', 'login', 'logout', 'rest', 'upgrade', 'version')
+
 # Run az and return the parsed JSON (or $null). Throws with the az error text on failure.
 function Invoke-Az {
     param([Parameter(Mandatory, ValueFromRemainingArguments)][string[]]$Arguments)
@@ -270,8 +274,14 @@ function Invoke-Az {
     foreach ($arg in $Arguments) {
         if ($arg -notmatch '\s' -and $arg -match '[()&|<>^]') { throw "Invoke-Az: az.cmd on Windows cannot take this argument: $arg" }
     }
+    # Name the subscription of this run in each call. "az account set" changes a setting that all
+    # terminals of the user share, so another terminal can change it while this script runs.
+    $subscription = @()
+    if ($script:SubId -and $Arguments[0] -notin $script:AzNoSubscription -and $Arguments -notcontains '--subscription') {
+        $subscription = @('--subscription', $script:SubId)
+    }
     $errors = [System.Collections.Generic.List[string]]::new()
-    $out = & az @Arguments --only-show-errors --output json 2>&1 | ForEach-Object {
+    $out = & az @Arguments @subscription --only-show-errors --output json 2>&1 | ForEach-Object {
         if ($_ -is [System.Management.Automation.ErrorRecord]) { $errors.Add($_.ToString()); return }
         $_
     }
@@ -755,6 +765,7 @@ function Initialize-AzureCli {
 }
 
 function Test-Prerequisites {
+    $script:SubId = ''
     Initialize-AzureCli
     Write-Ok "Azure CLI $($script:AzVersion), PowerShell $($PSVersionTable.PSVersion)"
 
