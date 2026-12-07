@@ -4,6 +4,16 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+## 1.2.0 (2026-12-07)
+
+- After an install from your computer, the installer asks whether to sign out of the Azure CLI. Enter signs out. The Azure CLI keeps a sign-in token in a file on the computer, and software that reads it can act as your account. The installer does not ask in Azure Cloud Shell or with `-Yes`.
+- The install ends with a summary: the management UI address, the alert mailbox, how the monitor sends email, the response actions, the automatic response, the proxycheck.io key, and the next steps. `/api/status` reports the automatic response settings (`config.automatic_response`).
+- At the plan, Enter continues (`Continue? [Y/n]`). Before, Enter stopped the install.
+- The Mail.Send question and the response question use fewer words. Choice 1 says "Higher risk". Choice 2 says "Tightly scoped". The response question says that the automatic response is off by default.
+- The install instructions start with Azure Cloud Shell. It needs no tools on your computer: paste three commands, then answer the questions.
+- A first install shows preflight lines before it makes a change: the Azure role, the Entra ID role, the permission to register applications, and (for the alert mailbox scope) the Exchange role. Each line is `passed`, `failed`, or `not verified`. If a line failed, the installer asks whether to continue.
+- If you give no `-Location`, the installer shows the regions with Flex Consumption before it asks.
+- Each release has the SHA-256 of its source archive. The release notes start with the lines that download the release in Azure Cloud Shell, compare the SHA-256, and start the installer.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.

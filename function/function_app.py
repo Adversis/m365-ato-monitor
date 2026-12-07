@@ -1706,6 +1706,12 @@ def status_check(req: func.HttpRequest) -> func.HttpResponse:
         "tenant_configured": bool(TENANT_ID),
         "admin_email": config.ADMIN_EMAIL or "(not set)",
         "proxycheck_key_configured": bool(config.PROXYCHECK_API_KEY),
+        # install.ps1 shows these in its summary. "none" is email only.
+        "automatic_response": {
+            "new_country": config.ANOMALY_ACTION,
+            "account_takeover": config.COMPROMISE_ACTION,
+            "inbox_rules": bool(config.AUTO_DISABLE_INBOX_RULES),
+        },
         "allowed_ips": config.ALLOWED_IPS_RAW or "(none)",
         "risk_score_threshold": config.RISK_SCORE_THRESHOLD,
         "lookback_minutes": config.LOOKBACK_MINUTES,

@@ -104,6 +104,7 @@ There is no client secret and no storage key.
 | Function keys | Function App (App keys) | Needed for the script endpoints. Readable by a person with access to the Function App keys (`az functionapp keys list`). `install.ps1` reads the default key to call `/api/status` and `/api/selftest` and does not print it |
 | Application Insights connection string | Function App setting | Not enough to send telemetry: local authentication is off, and the host sends with the managed identity (Monitoring Metrics Publisher). It does not give read access |
 | Publishing credentials | None | Deployment with a user name and password (SCM, FTP) is off. A deployment needs an Entra ID token with write access to the Function App |
+| Azure CLI sign-in of the person who installs | The person's computer: the token cache of the Azure CLI (an encrypted file on Windows, a plain text file on macOS and Linux). Not in the monitor | Software that reads the file can act as the account until the sign-in expires (90 days with no use). For a Global Administrator, that is control of the tenant. At the end of an install, `install.ps1` asks whether to sign out (`az logout`). In Azure Cloud Shell, no token is on the person's computer |
 | Client secret (local development only) | `function/local.settings.json` | Only for `make dev` on your computer. It is in `.gitignore` |
 
 `install.ps1` warns if the monitor app registration has a client secret. The monitor does not use it. Delete it: Entra admin center > App registrations > `<name>` > Certificates & secrets.
@@ -163,7 +164,7 @@ The app does not follow a URL that fails the check, and logs an error. Because o
 | Workflow changes | zizmor checks `.github` on each run |
 | Code | bandit (Python, medium and high findings fail) on each run. CodeQL (`security-extended`, Python and JavaScript) on each push and weekly |
 | Repository practices | OpenSSF Scorecard weekly, published for the README badge |
-| Releases | A source archive with a signed build provenance attestation: `gh attestation verify m365-ato-monitor-vX.Y.Z.tar.gz --repo <owner>/m365-ato-monitor` |
+| Releases | A source archive with a signed build provenance attestation: `gh attestation verify m365-ato-monitor-vX.Y.Z.tar.gz --repo <owner>/m365-ato-monitor`. The release notes and a `.sha256` file have the SHA-256 of the archive. The SHA-256 finds a damaged download. It comes from the same release as the archive, so it does not show who made the archive. The attestation does |
 
 CodeQL, Scorecard, and the attestation run only in a public repository. A private repository needs GitHub Advanced Security (CodeQL, Scorecard upload) and GitHub Enterprise Cloud (attestations).
 

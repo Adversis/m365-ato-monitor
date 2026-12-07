@@ -81,8 +81,9 @@ BeforeAll {
             }
             '^account show' {
                 if (-not $default) { return Fail "ERROR: Please run 'az login' to setup account." }
-                return Out @{ tenantId = $default.tenantId; id = $default.id; name = $default.name }
+                return Out @{ tenantId = $default.tenantId; id = $default.id; name = $default.name; user = @{ name = 'admin@contoso.com'; type = 'user' } }
             }
+            '^logout' { if ($c.logoutFails) { return Fail 'ERROR: logout failed' }; $c.loggedOut = Value '--username'; return }
             '^account list' { return Out @($c.accounts) }
             '^account set' {
                 $want = Value '--subscription'
@@ -109,6 +110,7 @@ BeforeAll {
             }
             '^functionapp list-flexconsumption-locations' {
                 if ($c.webUnregistered) { return Fail "ERROR: (MissingSubscriptionRegistration) The subscription is not registered to use namespace 'Microsoft.Web'." }
+                if ($c.manyRegions) { return Out @('eastus', 'westeurope', 'eastus2euap', 'newregion') }
                 return Out @('eastus', 'westeurope')
             }
             '^group show' { if ($c.rg) { return Out @{ location = 'eastus' } } else { return NotFound } }
@@ -167,6 +169,25 @@ BeforeAll {
                     }
                     # meNoMail: an admin account with no mailbox (Entra ID has no email address for it).
                     return Out @{ id = 'me-id'; userPrincipalName = 'admin@contoso.com'; mail = $(if ($c.meNoMail) { $null } else { 'admin@contoso.com' }) }
+                }
+                # Preflight: the Azure permissions and the directory roles of the signed-in account.
+                # Default: Owner and Global Administrator. permissions / directoryRoles: other values. 'error': the read fails.
+                if ($u -match '/providers/Microsoft\.Authorization/permissions$') {
+                    if ($c.permissions -eq 'error') { return Fail 'ERROR: (AuthorizationFailed) no read' }
+                    return Out @{ value = @($(if ($c.ContainsKey('permissions')) { $c.permissions } else { @{ actions = @('*'); notActions = @() } })) }
+                }
+                if ($u -match '/me/transitiveMemberOf/microsoft\.graph\.directoryRole$') {
+                    if ($c.directoryRoles -eq 'error') { return Fail 'ERROR: (Authorization_RequestDenied) no read' }
+                    $ids = if ($c.ContainsKey('directoryRoles')) { @($c.directoryRoles) } else { @('62e90394-69f5-4237-9190-012177145e10') }
+                    return Out @{ value = @($ids | ForEach-Object { @{ displayName = 'role'; roleTemplateId = $_ } }) }
+                }
+                # usersCannotRegisterApps: the tenant does not let users register applications. 'error': the read fails.
+                if ($u -match '/policies/authorizationPolicy$') {
+                    if ("$($c.usersCannotRegisterApps)" -eq 'error') { return Fail 'ERROR: (Authorization_RequestDenied) no read' }
+                    return Out @{ defaultUserRolePermissions = @{ allowedToCreateApps = ($c.usersCannotRegisterApps -ne $true) } }
+                }
+                if ($u -match '/subscriptions/[^/]+/locations$') {
+                    return Out @{ value = @(@{ name = 'eastus'; regionalDisplayName = '(US) East US' }, @{ name = 'westeurope'; regionalDisplayName = '(Europe) West Europe' }) }
                 }
                 if ($u -match '/organization$') {
                     $t = $tenants[$default.tenantId]
@@ -1622,6 +1643,365 @@ Describe 'After the install' {
         Should -Invoke Invoke-SelfTest -Times 0 -Exactly
         ($global:Said -join "`n") | Should -Match 'Infrastructure\s+pending'
         ($global:Said -join "`n") | Should -Match 'Result: Configuration complete\. Verification pending\.'
+    }
+}
+
+Describe 'Preflight of a first install' {
+    BeforeAll {
+        Mock Start-Sleep {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = '{"status":"healthy","checks":{"azure_ad_token":"ok"}}' } }
+        Mock Complete-Install {}
+        Mock Test-Bound { $true }
+        $script:Owner = @{ actions = @('*'); notActions = @() }
+        $script:Contributor = @{ actions = @('*'); notActions = @('Microsoft.Authorization/*/Delete', 'Microsoft.Authorization/*/Write', 'Microsoft.Authorization/elevateAccess/Action') }
+        $script:AccessAdmin = @{ actions = @('*/read', 'Microsoft.Authorization/*', 'Microsoft.Support/*'); notActions = @() }
+        $script:Reader = @{ actions = @('*/read'); notActions = @() }
+        $script:PrivilegedRoleAdmin = 'e8611ab8-c189-46e8-94e1-60213ab1f814'
+        $script:ExchangeAdmin = '29232cdf-9323-42fd-ade2-1d097af3e4de'
+        function Get-Line($Rows, [string]$Name) { @($Rows | Where-Object { $_.Name -eq $Name })[0] }
+    }
+    BeforeEach {
+        New-FakeAzure
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        $global:Asked = [System.Collections.Generic.List[string]]::new()
+        $global:Answer = 'y'
+        Mock Read-Host { $global:Asked.Add("$Prompt"); $global:Answer }
+        $DryRun = $false; $Yes = $false; $Update = $false; $Tenant = ''
+        $AdminEmail = 'security@contoso.com'; $Location = 'eastus'; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'no'; $MailSendScope = 'tenant'; $UiAdmins = @(); $SubscriptionId = ''
+    }
+
+    It 'reads Azure permissions like Azure does: notActions take away from their own role only' {
+        $rg = 'Microsoft.Resources/subscriptions/resourceGroups/write'
+        $ra = 'Microsoft.Authorization/roleAssignments/write'
+        # The sets as the Azure CLI gives them: objects from JSON.
+        function Sets($List) { , @(ConvertTo-Json -InputObject @($List) -Depth 5 | ConvertFrom-Json) }
+        Test-AzureAction (Sets $script:Owner) $rg | Should -BeTrue
+        Test-AzureAction (Sets $script:Owner) $ra | Should -BeTrue
+        Test-AzureAction (Sets $script:Contributor) $rg | Should -BeTrue
+        Test-AzureAction (Sets $script:Contributor) $ra | Should -BeFalse
+        Test-AzureAction (Sets $script:Contributor, $script:AccessAdmin) $ra | Should -BeTrue
+        Test-AzureAction (Sets $script:Reader) $rg | Should -BeFalse
+        Test-AzureAction @() $rg | Should -BeFalse
+    }
+
+    It 'passes for Owner and Global Administrator, and does not call audit logging passed' {
+        Test-Prerequisites
+        $rows = Get-Preflight $false
+        (Get-Line $rows 'Azure role').Label | Should -Be 'passed'
+        (Get-Line $rows 'Entra ID role').Label | Should -Be 'passed'
+        (Get-Line $rows 'Audit logging').Label | Should -Be 'not verified'
+        @($rows | Where-Object { $_.Name -eq 'Exchange role' }) | Should -BeNullOrEmpty
+    }
+
+    It 'fails the Azure line for Contributor alone, and passes with User Access Administrator' {
+        Test-Prerequisites
+        $global:Fake.Created.permissions = @($script:Contributor)
+        $line = Get-Line (Get-Preflight $false) 'Azure role'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match 'you cannot create role assignments\. You need Owner, or Contributor plus User Access Administrator'
+        $global:Fake.Created.permissions = @($script:Contributor, $script:AccessAdmin)
+        (Get-Line (Get-Preflight $false) 'Azure role').Label | Should -Be 'passed'
+    }
+
+    It 'fails the Entra ID line with no admin role, and passes for Privileged Role Administrator' {
+        Test-Prerequisites
+        $global:Fake.Created.directoryRoles = @()
+        $line = Get-Line (Get-Preflight $false) 'Entra ID role'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match 'admin@contoso\.com has no active Global Administrator or Privileged Role Administrator role'
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin)
+        (Get-Line (Get-Preflight $false) 'Entra ID role').Label | Should -Be 'passed'
+    }
+
+    It 'checks the Exchange role only for the alert mailbox scope, and does not fail it' {
+        Test-Prerequisites
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin)
+        $line = Get-Line (Get-Preflight $true) 'Exchange role'
+        $line.Label | Should -Be 'not verified'
+        $line.Text | Should -Match 'use an account that has one\. Or use -MailSendScope tenant'
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin, $script:ExchangeAdmin)
+        (Get-Line (Get-Preflight $true) 'Exchange role').Label | Should -Be 'passed'
+    }
+
+    It 'says not verified, not passed, when a read fails' {
+        Test-Prerequisites
+        $global:Fake.Created.permissions = 'error'; $global:Fake.Created.directoryRoles = 'error'
+        $global:Fake.Created.usersCannotRegisterApps = 'error'
+        $rows = Get-Preflight $true
+        ($rows | ForEach-Object { $_.Label }) | Should -Be @('not verified', 'not verified', 'not verified', 'not verified', 'not verified')
+    }
+
+    It 'fails the app registration line when the tenant does not let users register applications' {
+        Test-Prerequisites
+        $global:Fake.Created.usersCannotRegisterApps = $true
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin)
+        $line = Get-Line (Get-Preflight $false) 'App registration'
+        $line.State | Should -Be 'failed'
+        $line.Text | Should -Match 'does not let users register applications, and admin@contoso\.com has no Application Developer'
+        # Application Developer, or Global Administrator: the tenant setting does not apply.
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin, 'cf1c38e5-3621-4004-a7cb-879624dced7c')
+        (Get-Line (Get-Preflight $false) 'App registration').Label | Should -Be 'passed'
+        $global:Fake.Created.directoryRoles = @('62e90394-69f5-4237-9190-012177145e10')
+        (Get-Line (Get-Preflight $false) 'App registration').Label | Should -Be 'passed'
+    }
+
+    It 'passes the app registration line for a user when the tenant lets users register applications' {
+        Test-Prerequisites
+        $global:Fake.Created.directoryRoles = @($script:PrivilegedRoleAdmin)
+        (Get-Line (Get-Preflight $false) 'App registration').Label | Should -Be 'passed'
+        $global:Fake.Created.usersCannotRegisterApps = 'error'
+        (Get-Line (Get-Preflight $false) 'App registration').Label | Should -Be 'not verified'
+    }
+
+    It 'asks before any change when a line failed, and stops on no' {
+        $global:Fake.Created.permissions = @($script:Contributor)
+        $global:Answer = 'n'
+        { Install-Monitor } | Should -Throw 'Stopped by the user.'
+        @($global:Asked | Where-Object { $_ -like 'Continue with the install?*' }).Count | Should -Be 1
+        ($global:Said -join "`n") | Should -Match 'Azure role\s+failed'
+        ($global:Said -join "`n") | Should -Match 'eligible in Privileged Identity Management, activate it'
+        Get-Calls ' create|appsettings set|provider register|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+    }
+
+    It 'continues when the person says yes' {
+        $global:Fake.Created.directoryRoles = @()
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Continue with the install?*' }).Count | Should -Be 1
+        Get-Calls '^functionapp create' | Should -Not -BeNullOrEmpty
+    }
+
+    It 'does not ask when no line failed' {
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Continue with the install?*' }) | Should -BeNullOrEmpty
+        ($global:Said -join "`n") | Should -Match 'Preflight'
+    }
+
+    It 'does not ask with -Yes: the install continues' {
+        $Yes = $true
+        $global:Fake.Created.permissions = @($script:Reader)
+        Install-Monitor
+        $global:Asked | Should -BeNullOrEmpty
+        ($global:Said -join "`n") | Should -Match 'With -Yes, the install continues'
+    }
+
+    It 'shows the preflight in a dry run and asks nothing about it' {
+        $DryRun = $true; $Yes = $true
+        $global:Fake.Created.permissions = @($script:Reader)
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Match 'Azure role\s+failed'
+        Get-Calls ' create|appsettings set|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+    }
+
+    It 'does not run on a rerun' {
+        $Yes = $true
+        Install-Monitor
+        $global:Said.Clear()
+        $global:Fake.Calls.Clear()
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Not -Match 'Preflight'
+        Get-Calls 'Microsoft\.Authorization/permissions|transitiveMemberOf' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'The region question' {
+    BeforeAll {
+        Mock Start-Sleep {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = '{"status":"healthy","checks":{"azure_ad_token":"ok"}}' } }
+        Mock Complete-Install {}
+        Mock Test-Bound { $true }
+    }
+    BeforeEach {
+        New-FakeAzure
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        $global:Asked = [System.Collections.Generic.List[string]]::new()
+        Mock Read-Host { $global:Asked.Add("$Prompt"); if ("$Prompt" -like 'Azure region*') { 'West Europe' } else { 'y' } }
+        $DryRun = $false; $Yes = $false; $Update = $false; $Tenant = ''
+        $AdminEmail = 'security@contoso.com'; $Location = ''; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'no'; $MailSendScope = 'tenant'; $UiAdmins = @(); $SubscriptionId = ''
+    }
+
+    It 'shows the regions in groups, and takes a name with spaces' {
+        $global:Fake.Created.manyRegions = $true
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Match 'Europe\s+westeurope'
+        ($global:Said -join "`n") | Should -Match 'US\s+eastus'
+        ($global:Said -join "`n") | Should -Match 'Other\s+newregion'
+        ($global:Said -join "`n") | Should -Not -Match 'euap'
+        @($global:Asked | Where-Object { $_ -like 'Azure region*' }).Count | Should -Be 1
+        (Get-Calls '^group create')[0].Line | Should -Match '--location westeurope'
+    }
+
+    It 'shows no list with -Location or with -Yes' {
+        $Location = 'eastus'
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Not -Match 'Regions that you can use'
+        New-FakeAzure
+        $global:Said.Clear(); $Location = ''; $Yes = $true
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Not -Match 'Regions that you can use'
+    }
+
+    It 'asks with no list in a new subscription, where the list is not available yet' {
+        $global:Fake.Created.webUnregistered = $true
+        Install-Monitor
+        ($global:Said -join "`n") | Should -Not -Match 'Regions that you can use'
+        @($global:Asked | Where-Object { $_ -like 'Azure region*' }).Count | Should -Be 1
+    }
+}
+
+Describe 'The questions and the summary of an install' {
+    BeforeAll {
+        Mock Start-Sleep {}
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200; Content = $global:StatusJson } }
+        Mock Complete-Install {}
+        Mock Test-Bound { $false }
+        function Get-Said { $global:Said -join "`n" }
+    }
+    BeforeEach {
+        New-FakeAzure
+        Remove-Item Env:ACC_CLOUD -ErrorAction SilentlyContinue
+        # /api/status of a new monitor: no proxycheck.io key, the automatic response off.
+        $global:StatusJson = '{"status":"healthy","checks":{"azure_ad_token":"ok"},"config":{"proxycheck_key_configured":false,' +
+            '"automatic_response":{"new_country":"none","account_takeover":"none","inbox_rules":false}}}'
+        $global:Said = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $global:Said.Add("$Object") }
+        # Each question. $global:Answers: the answer to a question that starts with the key. Each other answer is Enter.
+        $global:Asked = [System.Collections.Generic.List[string]]::new()
+        $global:Answers = @{}
+        Mock Read-Host {
+            $global:Asked.Add("$Prompt")
+            foreach ($k in $global:Answers.Keys) { if ("$Prompt" -like "$k*") { return $global:Answers[$k] } }
+            ''
+        }
+        $DryRun = $false; $Yes = $false; $Update = $false; $Tenant = ''
+        $AdminEmail = 'security@contoso.com'; $Location = 'eastus'; $Name = 'm365-ato-monitor'
+        $ResponsePermissions = 'ask'; $MailSendScope = 'tenant'; $UiAdmins = @(); $SubscriptionId = ''
+    }
+    AfterEach { Remove-Item Env:ACC_CLOUD -ErrorAction SilentlyContinue }
+
+    It 'gives the default for Enter, and no for an answer that is not yes' {
+        $global:Answers = @{ 'Empty' = ''; 'Spaces' = ' N '; 'Word' = 'yes'; 'Other' = 'maybe' }
+        Read-YesNo 'Empty?' $true | Should -BeTrue
+        Read-YesNo 'Empty?' $false | Should -BeFalse
+        Read-YesNo 'Spaces?' $true | Should -BeFalse
+        Read-YesNo 'Word?' $false | Should -BeTrue
+        Read-YesNo 'Other?' $true | Should -BeFalse
+        $global:Asked[0] | Should -Be 'Empty? [Y/n]'
+        $global:Asked[1] | Should -Be 'Empty? [y/N]'
+    }
+
+    It 'installs with the defaults when the person presses Enter at each question' {
+        Install-Monitor
+        $global:Asked | Should -Contain 'Continue? [Y/n]'
+        $global:Asked | Should -Contain 'Allow response actions (revoke sessions, block sign-in, turn off inbox rules)? Automatic response is off by default. [Y/n]'
+        Get-Calls '^functionapp create' | Should -Not -BeNullOrEmpty
+        Get-GraphRoles 'sp-app-1' | Should -Contain 'Mail.Send'
+        Get-GraphRoles 'sp-app-1' | Should -Contain 'User.RevokeSessions.All'
+    }
+
+    It 'stops before any change for n at the plan' {
+        $global:Answers = @{ 'Continue?' = 'n' }
+        { Install-Monitor } | Should -Throw 'Stopped by the user.'
+        Get-Calls ' create|appsettings set|provider register|^logout|^rest --method (POST|PUT|PATCH|DELETE)' | Should -BeNullOrEmpty
+    }
+
+    It 'says the result of each Mail.Send choice in few words' {
+        Install-Monitor
+        Get-Said | Should -Match '1\. As any mailbox in the tenant\. Fastest\. Higher risk: the app can send as any user\.'
+        Get-Said | Should -Match '2\. As security@contoso\.com only\. Tightly scoped\. Adds one Exchange Online sign-in'
+    }
+
+    It 'grants no response permission for n, and says so in the summary' {
+        $global:Answers = @{ 'Allow response actions' = 'n' }
+        Install-Monitor
+        Get-GraphRoles 'sp-app-1' | Should -Not -Contain 'User.RevokeSessions.All'
+        Get-Said | Should -Match 'Response actions:\s+not allowed \(email only\)\. To allow them: \./install\.ps1 -ResponsePermissions yes'
+    }
+
+    It 'ends with a summary: the URL, the email scope, the response, and the key' {
+        Install-Monitor
+        $text = Get-Said
+        $text | Should -Match 'Management UI:\s+https://\S+\.azurewebsites\.net/api/manage'
+        $text | Should -Match 'Alert mailbox:\s+security@contoso\.com'
+        $text | Should -Match 'Sends email as:\s+any mailbox in the tenant \(higher risk\)\. To limit it: \./install\.ps1 -MailSendScope mailbox'
+        $text | Should -Match 'Response actions:\s+allowed'
+        $text | Should -Match 'Automatic response:\s+off \(the default\)\. To turn it on: management UI > Settings > Automatic response'
+        $text | Should -Match 'proxycheck\.io key:\s+not set: 100 IP lookups per day'
+        # After the sign-out, the command names the tenant: it then signs in to that tenant.
+        $text | Should -Match 'To check the monitor later, also from a new session: \./install\.ps1 -Verify -Tenant contoso\.com -SubscriptionId sub-1'
+        # The summary is the last section: after the sign-out.
+        $global:Said.IndexOf('Summary') | Should -BeGreaterThan $global:Said.IndexOf('Azure CLI sign-in')
+    }
+
+    It 'signs out of the Azure CLI for Enter' {
+        Install-Monitor
+        $global:Asked | Should -Contain 'Sign out of the Azure CLI now? [Y/n]'
+        $global:Fake.Created.loggedOut | Should -Be 'admin@contoso.com'
+        Get-Said | Should -Match 'Azure CLI:\s+signed out on this computer'
+    }
+
+    It 'keeps the sign-in for n, and shows the sign-out command' {
+        $global:Answers = @{ 'Sign out of the Azure CLI now?' = 'n' }
+        Install-Monitor
+        Get-Calls '^logout' | Should -BeNullOrEmpty
+        Get-Said | Should -Match 'Azure CLI:\s+signed in on this computer as admin@contoso\.com\. To sign out: az logout --username admin@contoso\.com'
+        Get-Said | Should -Match 'also from a new session: \./install\.ps1 -Verify -SubscriptionId sub-1'
+    }
+
+    It 'says that the sign-in stays when the sign-out fails' {
+        $global:Fake.Created.logoutFails = $true
+        Install-Monitor
+        Get-Said | Should -Match 'The sign-out failed'
+        Get-Said | Should -Match 'Azure CLI:\s+signed in on this computer'
+    }
+
+    It 'does not ask to sign out in Azure Cloud Shell' {
+        $env:ACC_CLOUD = 'PROD'
+        Install-Monitor
+        @($global:Asked | Where-Object { $_ -like 'Sign out*' }) | Should -BeNullOrEmpty
+        Get-Calls '^logout' | Should -BeNullOrEmpty
+        Get-Said | Should -Not -Match 'Azure CLI:'
+        Get-Said | Should -Match 'Summary'
+    }
+
+    It 'does not sign out with -Yes, and shows the sign-out command' {
+        $Yes = $true
+        Install-Monitor
+        $global:Asked | Should -BeNullOrEmpty
+        Get-Calls '^logout' | Should -BeNullOrEmpty
+        Get-Said | Should -Match 'To sign out: az logout --username admin@contoso\.com'
+    }
+
+    It 'shows an automatic response that is on and a key that is set (a rerun)' {
+        $Yes = $true
+        Install-Monitor
+        $global:StatusJson = '{"status":"healthy","checks":{"azure_ad_token":"ok"},"config":{"proxycheck_key_configured":true,' +
+            '"automatic_response":{"new_country":"revoke","account_takeover":"disable","inbox_rules":true}}}'
+        $global:Said.Clear()
+        Install-Monitor
+        Get-Said | Should -Match 'Automatic response:\s+ON \(new-country sign-in: revoke sessions, account takeover: block sign-in, malicious inbox rules: turn off\)'
+        Get-Said | Should -Match 'proxycheck\.io key:\s+set'
+    }
+
+    It 'does not guess on a rerun when the status does not have the settings' {
+        $Yes = $true
+        Install-Monitor
+        $global:StatusJson = '{"status":"healthy","checks":{"azure_ad_token":"ok"}}'
+        $global:Said.Clear()
+        Install-Monitor
+        Get-Said | Should -Match 'Automatic response:\s+not read\. See management UI > Settings > Automatic response'
+        Get-Said | Should -Match 'proxycheck\.io key:\s+not read'
+    }
+
+    It 'shows no summary and does not sign out in a dry run' {
+        $DryRun = $true
+        Install-Monitor
+        Get-Said | Should -Not -Match 'Summary'
+        Get-Calls '^logout' | Should -BeNullOrEmpty
+        @($global:Asked | Where-Object { $_ -like 'Sign out*' }) | Should -BeNullOrEmpty
     }
 }
 

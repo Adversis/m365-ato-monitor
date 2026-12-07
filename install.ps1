@@ -126,7 +126,8 @@
     eastus, Mail.Send for every mailbox (-MailSendScope tenant), and the
     response permissions (they stay off until you turn them on). If the Azure
     CLI is missing or too old, install or upgrade it with no question. The
-    script does not wait for the first monitor run: run -Verify later.
+    script does not wait for the first monitor run: run -Verify later. The
+    script does not sign out of the Azure CLI at the end: run az logout.
 
 .PARAMETER Help
     Show a short summary of the commands and options (also --help).
@@ -201,6 +202,7 @@ $script:GraphRolesResponse = @('User.RevokeSessions.All', 'User.EnableDisableAcc
 
 $script:Step = 0
 $script:MailScopeNew = $false   # set by Install-Monitor: the Exchange Mail.Send scope was just made
+$script:AzUser = ''             # the account name of the Azure CLI sign-in (az logout --username)
 $script:Confirmed = $false      # -UpdateAll asked one time: no "Continue?" for each installation
 $script:Batch = $false          # -UpdateAll: no wait for the first run, no test emails
 $script:PreviousSubscription = $null   # -Tenant switched the Azure CLI away from this subscription
@@ -649,10 +651,9 @@ function Read-AlertMailbox {
 function Read-MailSendScope([string]$Mailbox) {
     Write-Host ''
     Write-Host 'How can the monitor send email?'
-    Write-Host '  1. As every mailbox in the tenant (Graph Mail.Send). No Exchange Online module and no more sign-in.'
-    Write-Host "  2. As the alert mailbox only ($Mailbox). The script installs the PowerShell module"
-    Write-Host '     ExchangeOnlineManagement if it is missing. Then you sign in to Exchange Online with a URL and a'
-    Write-Host '     code (device code). You need Exchange Administrator or Global Administrator.'
+    Write-Host '  1. As any mailbox in the tenant. Fastest. Higher risk: the app can send as any user.'
+    Write-Host "  2. As $Mailbox only. Tightly scoped. Adds one Exchange Online sign-in"
+    Write-Host '     (Exchange Administrator or Global Administrator).'
     $answer = Read-Default 'Choice' '1'
     if ($answer -match '^(1|tenant)$') { return 'tenant' }
     if ($answer -match '^(2|mailbox)$') { return 'mailbox' }
@@ -773,7 +774,7 @@ function Test-Prerequisites {
                     'docs/GETTING_STARTED.md#get-an-azure-subscription')
             }
         }
-        if ($SubscriptionId) { & az account set --subscription $SubscriptionId --only-show-errors; if ($LASTEXITCODE) { Stop-Install "Cannot select subscription $SubscriptionId." } }
+        if ($SubscriptionId) { & az account set --subscription $SubscriptionId --only-show-errors; if ($LASTEXITCODE) { Stop-Install "Cannot select subscription $SubscriptionId." 'If the Azure CLI is signed in to another tenant, add -Tenant <domain>. The script then signs in to that tenant.' } }
     }
     $account = Invoke-Az account show
     if ($wantTenant -and $account.tenantId -ne $wantTenant) { Stop-Install "The Azure CLI did not switch to tenant $wantTenant." "az login --tenant $wantTenant" }
@@ -797,6 +798,7 @@ function Test-Prerequisites {
     $script:MeId = $me.id
     $script:MeUpn = $me.userPrincipalName
     $script:MeMail = "$(Get-Value $me 'mail')"
+    $script:AzUser = "$(Get-Value (Get-Value $account 'user') 'name')"
     Read-Organization
     Write-Ok "Signed in as $($script:MeUpn)"
     Write-Info "Tenant:       $(Get-TenantLabel)"
@@ -807,10 +809,17 @@ function Get-Me {
     return Invoke-Rest -Method GET -Url "$($script:Graph)/me" -Query @{ '$select' = 'id,userPrincipalName,mail' }
 }
 
-function Confirm-Or-Stop([string]$Question) {
+# A yes or no question. Enter gives the default. With -Yes: the default, and no question.
+function Read-YesNo([string]$Question, [bool]$Default) {
+    if ($Yes) { return $Default }
+    $answer = Read-Host "$Question $(if ($Default) { '[Y/n]' } else { '[y/N]' })"
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
+    return $answer.Trim() -match '^(y|yes)$'
+}
+
+function Confirm-Or-Stop([string]$Question, [switch]$DefaultYes) {
     if ($Yes -or $script:Confirmed) { return }
-    $answer = Read-Host "$Question [y/N]"
-    if ($answer -notmatch '^(y|yes)$') { throw 'Stopped by the user.' }
+    if (-not (Read-YesNo $Question ([bool]$DefaultYes))) { throw 'Stopped by the user.' }
 }
 
 function Read-Default([string]$Question, [string]$Default) {
@@ -1197,6 +1206,150 @@ function Set-AdminUiApp([string]$HostName, [string[]]$Admins) {
     }
     Write-Ok "Management UI sign-in app: $($app.appId). More admins: Settings > Management UI access"
     return [pscustomobject]@{ App = $app; Sp = $sp }
+}
+
+# -----------------------------------------------------------------------------
+# Preflight: can this account make the changes of a first install?
+# -----------------------------------------------------------------------------
+# Azure, Entra ID, and Exchange Online give permissions separately. The lines: Azure (resources
+# and role assignments), Entra ID (admin consent for application permissions), app registration,
+# and Exchange Online (only for -MailSendScope mailbox). The region list of the region question
+# is also here. Each line is passed, failed, or not verified. A check that cannot read is
+# "not verified". The checks read the built-in roles. A custom role can give the same rights,
+# so a failed line asks and does not stop.
+
+$script:RoleGlobalAdmin = '62e90394-69f5-4237-9190-012177145e10'
+$script:RolePrivilegedRoleAdmin = 'e8611ab8-c189-46e8-94e1-60213ab1f814'
+$script:RoleExchangeAdmin = '29232cdf-9323-42fd-ade2-1d097af3e4de'
+# Application Administrator, Cloud Application Administrator, Application Developer: each can register applications.
+$script:RolesAppRegistration = @('9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3', '158c047a-c907-4556-b7ef-446551a6b5f7', 'cf1c38e5-3621-4004-a7cb-879624dced7c')
+
+# True if the permission sets of the signed-in account allow the Azure action. One set is one
+# role: its notActions take away from its own actions only.
+function Test-AzureAction($Sets, [string]$Action) {
+    foreach ($set in @($Sets)) {
+        $allowed = @(@(Get-Value $set 'actions') | Where-Object { $_ -and $Action -like $_ }).Count
+        $denied = @(@(Get-Value $set 'notActions') | Where-Object { $_ -and $Action -like $_ }).Count
+        if ($allowed -and -not $denied) { return $true }
+    }
+    return $false
+}
+
+# Azure: create resources, and create role assignments (the managed identity and the monitor app get roles).
+function Get-AzurePreflight {
+    $need = 'You need Owner, or Contributor plus User Access Administrator, on the subscription.'
+    try {
+        $sets = @((Invoke-Rest -Method GET -Url "https://management.azure.com/subscriptions/$($script:SubId)/providers/Microsoft.Authorization/permissions" `
+                    -Query @{ 'api-version' = '2022-04-01' }).value)
+    }
+    catch { return New-ReadyLine 'Azure role' 'unknown' "The script cannot read your Azure permissions. $need" }
+    $missing = @()
+    if (-not (Test-AzureAction $sets 'Microsoft.Resources/subscriptions/resourceGroups/write')) { $missing += 'create a resource group' }
+    if (-not (Test-AzureAction $sets 'Microsoft.Authorization/roleAssignments/write')) { $missing += 'create role assignments' }
+    if ($missing.Count) { return New-ReadyLine 'Azure role' 'failed' "In this subscription, you cannot $($missing -join ' or '). $need" }
+    return New-ReadyLine 'Azure role' 'ready' 'You can create resources and role assignments in the subscription.' 'passed'
+}
+
+# The active directory roles of the signed-in account (role template IDs). Ok is $false if the read failed.
+# A role that is only eligible in Privileged Identity Management is not active.
+function Get-MyDirectoryRoles {
+    try {
+        $r = Invoke-Rest -Method GET -Url "$($script:Graph)/me/transitiveMemberOf/microsoft.graph.directoryRole" -Query @{ '$select' = 'displayName,roleTemplateId' }
+        return [pscustomobject]@{ Ok = $true; Roles = @(@($r.value) | ForEach-Object { "$(Get-Value $_ 'roleTemplateId')" }) }
+    }
+    catch { return [pscustomobject]@{ Ok = $false; Roles = @() } }
+}
+
+# The script makes two app registrations. A tenant can stop users from registering applications.
+function Get-AppRegistrationPreflight($Mine) {
+    $pass = New-ReadyLine 'App registration' 'ready' 'You can register the two applications.' 'passed'
+    if (@($Mine.Roles | Where-Object { $_ -eq $script:RoleGlobalAdmin -or $script:RolesAppRegistration -contains $_ }).Count) { return $pass }
+    try {
+        $policy = Invoke-Rest -Method GET -Url "$($script:Graph)/policies/authorizationPolicy" -Query @{ '$select' = 'defaultUserRolePermissions' }
+        $allowed = Get-Value (Get-Value $policy 'defaultUserRolePermissions') 'allowedToCreateApps'
+    }
+    catch { $allowed = $null }
+    if ($allowed -eq $true) { return $pass }
+    if ($allowed -eq $false -and $Mine.Ok) {
+        return New-ReadyLine 'App registration' 'failed' ("This tenant does not let users register applications, and $($script:MeUpn) has no " +
+            'Application Developer, Application Administrator, or Global Administrator role.')
+    }
+    return New-ReadyLine 'App registration' 'unknown' 'The script cannot read whether you can register applications.'
+}
+
+# $Exchange: the install signs in to Exchange Online (-MailSendScope mailbox).
+function Get-Preflight([bool]$Exchange) {
+    $rows = @(Get-AzurePreflight)
+    $mine = Get-MyDirectoryRoles
+    $global = $mine.Roles -contains $script:RoleGlobalAdmin
+    $rows += if (-not $mine.Ok) {
+        New-ReadyLine 'Entra ID role' 'unknown' 'The script cannot read your Entra ID roles. Admin consent needs Global Administrator or Privileged Role Administrator.'
+    }
+    elseif ($global -or $mine.Roles -contains $script:RolePrivilegedRoleAdmin) {
+        New-ReadyLine 'Entra ID role' 'ready' 'You can grant admin consent for the application permissions.' 'passed'
+    }
+    else {
+        New-ReadyLine 'Entra ID role' 'failed' ("$($script:MeUpn) has no active Global Administrator or Privileged Role Administrator role. " +
+            'The admin consent step needs one.')
+    }
+    $rows += Get-AppRegistrationPreflight $mine
+    if ($Exchange) {
+        $rows += if (-not $mine.Ok) {
+            New-ReadyLine 'Exchange role' 'unknown' 'The script cannot read your roles. The Exchange Online sign-in needs Exchange Administrator or Global Administrator.'
+        }
+        elseif ($global -or $mine.Roles -contains $script:RoleExchangeAdmin) {
+            New-ReadyLine 'Exchange role' 'ready' 'You can sign in to Exchange Online to limit Mail.Send.' 'passed'
+        }
+        else {
+            # Not "failed": the Exchange Online sign-in can use another account.
+            New-ReadyLine 'Exchange role' 'unknown' ("$($script:MeUpn) has no Exchange Administrator or Global Administrator role. For the Exchange " +
+                'Online sign-in, use an account that has one. Or use -MailSendScope tenant.')
+        }
+    }
+    $rows += New-ReadyLine 'Audit logging' 'unknown' 'The script cannot read this setting. Check it: docs/GETTING_STARTED.md#unified-audit-logging'
+    return $rows
+}
+
+# Show the preflight. A failed line: ask before the install continues (not with -Yes or in a dry run).
+function Confirm-Preflight($Rows) {
+    Write-Host ''
+    Write-Host 'Preflight' -ForegroundColor Cyan
+    Write-CheckLines $Rows
+    if (-not @($Rows | Where-Object { $_.State -eq 'failed' }).Count) { return }
+    Write-Warn2 'A line failed. The install will probably stop at the step that needs this permission.'
+    Write-Info 'If the role is eligible in Privileged Identity Management, activate it. Then run the script again.'
+    Write-Info 'The check reads the built-in roles. If a custom role gives you the permission, you can continue.'
+    if ($DryRun) { return }
+    if ($Yes) { Write-Info 'With -Yes, the install continues.'; return }
+    if ((Read-Host 'Continue with the install? [y/N]') -notmatch '^(y|yes)$') { throw 'Stopped by the user.' }
+}
+
+# Show the regions with Flex Consumption, in groups (US, Europe, ...). Best effort: no list in a
+# new subscription (Microsoft.Web is not registered yet), or if the read fails.
+function Show-FlexRegions {
+    try {
+        # Not the early-access regions (EUAP): a subscription cannot use them without an approval.
+        $names = @(Invoke-Az functionapp list-flexconsumption-locations --query '[].name' | Where-Object { $_ -and "$_" -notlike '*euap' })
+        if (-not $names.Count) { return }
+        $groups = @{}
+        try {
+            $all = Invoke-Rest -Method GET -Url "https://management.azure.com/subscriptions/$($script:SubId)/locations" -Query @{ 'api-version' = '2022-12-01' }
+            # regionalDisplayName: "(Europe) West Europe".
+            foreach ($l in @($all.value)) { if ("$(Get-Value $l 'regionalDisplayName')" -match '^\((.+?)\)') { $groups["$($l.name)"] = $Matches[1] } }
+        } catch { $groups = @{} }
+        $other = if ($groups.Count) { 'Other' } else { '' }
+        Write-Info 'Regions that you can use:'
+        foreach ($g in ($names | Sort-Object | Group-Object { if ($groups["$_"]) { $groups["$_"] } else { $other } } | Sort-Object Name)) {
+            $label = $g.Name
+            $line = ''
+            foreach ($n in $g.Group) {
+                if ($line -and ($line.Length + "$n".Length + 2) -gt 76) { Write-Info ("  {0,-15}{1}," -f $label, $line); $label = ''; $line = '' }
+                $line = if ($line) { "$line, $n" } else { "$n" }
+            }
+            Write-Info ("  {0,-15}{1}" -f $label, $line)
+        }
+    }
+    catch { return }
 }
 
 # -----------------------------------------------------------------------------
@@ -1764,6 +1917,92 @@ function Complete-Install($Status, [string]$Email, [string]$MailGrant = '') {
     Write-Readiness (Get-Readiness $Status $test -MailGrant $MailGrant -MailPending $script:MailScopeNew -Email $Email -Installing)
 }
 
+# True in Azure Cloud Shell. The Azure CLI reads the same variable.
+function Test-CloudShell { return [bool]$env:ACC_CLOUD }
+
+# After an install from this computer: offer to sign out of the Azure CLI. The Azure CLI keeps
+# the sign-in token in a file on the computer (plain text on macOS and Linux). Software that reads
+# the file can act as the account until the sign-in expires. For a Global Administrator, that is
+# control of the tenant. In Cloud Shell, no token is on the person's computer.
+# Returns 'out', 'in' (still signed in), or '' (Cloud Shell: nothing to say).
+function Complete-SignIn {
+    if (Test-CloudShell) { return '' }
+    if ($Yes) { return 'in' }
+    $user = Get-AzUser
+    Write-Host ''
+    Write-Host 'Azure CLI sign-in' -ForegroundColor Cyan
+    Write-Info "The Azure CLI keeps a sign-in token for $user on this computer."
+    Write-Info 'Software that reads the token can act as this account.'
+    if (-not (Read-YesNo 'Sign out of the Azure CLI now?' $true)) { return 'in' }
+    try { Invoke-Az logout --username $user | Out-Null }
+    catch { Write-Warn2 "The sign-out failed: $_"; return 'in' }
+    Write-Ok "Signed out of the Azure CLI: $user"
+    return 'out'
+}
+
+function Get-AzUser { if ($script:AzUser) { return $script:AzUser } else { return $script:MeUpn } }
+
+# The automatic response settings of the running monitor ($Config: the config of /api/status).
+# An older monitor does not report them. On a first install, they have the default (off).
+function Get-AutoResponseText($Config, [bool]$First) {
+    $where = 'management UI > Settings > Automatic response'
+    $auto = Get-Value $Config 'automatic_response'
+    if (-not $auto) {
+        if ($First) { return "off (the default). To turn it on: $where" }
+        return "not read. See $where"
+    }
+    $actions = @{ revoke = 'revoke sessions'; disable = 'block sign-in' }
+    $on = @()
+    $country = $actions["$(Get-Value $auto 'new_country')"]
+    $takeover = $actions["$(Get-Value $auto 'account_takeover')"]
+    if ($country) { $on += "new-country sign-in: $country" }
+    if ($takeover) { $on += "account takeover: $takeover" }
+    if ((Get-Value $auto 'inbox_rules') -eq $true) { $on += 'malicious inbox rules: turn off' }
+    if ($on.Count) { return "ON ($($on -join ', ')). To change it: $where" }
+    return "off (the default). To turn it on: $where"
+}
+
+# The last lines of an install: where the management UI is, what the monitor can do, and what is
+# left to do. $Status: /api/status, or $null. $Scope: the Mail.Send scope that the person chose.
+# $ScopeSetting: the scope that is active now. $SignIn: see Complete-SignIn.
+function Write-Summary($Status, [string]$Email, [string]$Scope, [string]$ScopeSetting, [bool]$Respond, [bool]$First, [string]$SignIn = '') {
+    $settings = 'management UI > Settings'
+    $config = Get-Value $Status 'config'
+    $sends = if ($ScopeSetting -ne 'mailbox') {
+        if ($Scope -eq 'mailbox') { 'any mailbox in the tenant (higher risk). The limit to the alert mailbox is not complete: run ./install.ps1 again' }
+        else { 'any mailbox in the tenant (higher risk). To limit it: ./install.ps1 -MailSendScope mailbox' }
+    }
+    elseif ($script:MailScopeNew) { 'the alert mailbox only (tightly scoped). Exchange applies it in 30 minutes to 2 hours' }
+    else { 'the alert mailbox only (tightly scoped)' }
+    $key = Get-Value $config 'proxycheck_key_configured'
+    $keyText = if ($key -eq $true) { 'set' }
+               elseif ($key -eq $false -or $First) { "not set: 100 IP lookups per day (1,000 with a free key). Enter it: $settings > Suspicious sign-ins" }
+               else { "not read. See $settings > Suspicious sign-ins" }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $rows.Add(@('Management UI', "https://$($script:HostName)/api/manage"))
+    $rows.Add(@('Alert mailbox', $Email))
+    $rows.Add(@('Sends email as', $sends))
+    $rows.Add(@('Response actions', $(if ($Respond) { 'allowed' } else { 'not allowed (email only). To allow them: ./install.ps1 -ResponsePermissions yes' })))
+    $rows.Add(@('Automatic response', (Get-AutoResponseText $config $First)))
+    $rows.Add(@('proxycheck.io key', $keyText))
+    if ($SignIn -eq 'out') { $rows.Add(@('Azure CLI', 'signed out on this computer')) }
+    elseif ($SignIn -eq 'in') { $rows.Add(@('Azure CLI', "signed in on this computer as $(Get-AzUser). To sign out: az logout --username $(Get-AzUser)")) }
+    Write-Host ''
+    Write-Host 'Summary' -ForegroundColor Cyan
+    foreach ($r in $rows) { Write-Host ("  {0,-21}{1}" -f "$($r[0]):", $r[1]) }
+    Write-Host ''
+    Write-Host 'Next' -ForegroundColor Cyan
+    Write-Host "  1. Add a mail rule so that '[M365 Alert]' mail does not go to junk."
+    Write-Host '  2. Check that unified audit logging is on: docs/GETTING_STARTED.md#unified-audit-logging'
+    if ($ScopeSetting -eq 'mailbox') {
+        Write-Host "  3. To use another alert mailbox later: add it to the Exchange group $(Get-SendGroupName)"
+        Write-Host '     (Microsoft 365 admin center > Teams & groups > Active teams & groups). Then change it'
+        Write-Host '     in the management UI: Settings > Email.'
+    }
+    Write-Host '  The first audit content arrives after 12-24 hours. The "Starting state" report follows.'
+    Write-Host "  To check the monitor later, also from a new session: $(Get-VerifyCommand -WithTenant:($SignIn -eq 'out'))"
+}
+
 # -----------------------------------------------------------------------------
 # Readiness: what the checks show, after an install and with -Verify
 # -----------------------------------------------------------------------------
@@ -1773,9 +2012,12 @@ function Complete-Install($Status, [string]$Email, [string]$MailGrant = '') {
 
 # The command that checks this installation later, also from a new session (Azure Cloud Shell keeps
 # no files). The subscription and the name find the installation.
-function Get-VerifyCommand {
+# -WithTenant: name the tenant also when this run had no -Tenant. After a sign-out, the command
+# then signs in to the correct tenant, also when the Azure CLI has another account.
+function Get-VerifyCommand([switch]$WithTenant) {
     $parts = @('./install.ps1 -Verify')
-    if ($Tenant) { $parts += "-Tenant $Tenant" }
+    $tenant = if ($Tenant) { $Tenant } elseif (-not $WithTenant) { '' } elseif ($script:TenantDomain) { $script:TenantDomain } else { $script:TenantId }
+    if ($tenant) { $parts += "-Tenant $tenant" }
     if ($script:SubId) { $parts += "-SubscriptionId $($script:SubId)" }
     if ($Name -ne 'm365-ato-monitor') { $parts += "-Name $Name" }
     return $parts -join ' '
@@ -1903,13 +2145,17 @@ function Get-ReadinessResult($Rows) {
     return 'ready'
 }
 
-function Write-Readiness($Rows) {
-    Write-Host ''
-    Write-Host 'Readiness' -ForegroundColor Cyan
+function Write-CheckLines($Rows) {
     foreach ($r in $Rows) {
         $color = switch ($r.State) { 'ready' { 'Green' } 'submitted' { 'Green' } 'failed' { 'Red' } default { 'Yellow' } }
         Write-Host ("  {0,-20}{1,-14}{2}" -f $r.Name, $r.Label, $r.Text) -ForegroundColor $color
     }
+}
+
+function Write-Readiness($Rows) {
+    Write-Host ''
+    Write-Host 'Readiness' -ForegroundColor Cyan
+    Write-CheckLines $Rows
     $verify = Get-VerifyCommand
     switch (Get-ReadinessResult $Rows) {
         'failed' {
@@ -1970,7 +2216,10 @@ function Install-Monitor {
 
     Write-Step 'Choose the settings'
     $loc = if ($existingRg) { $existingRg.location } else { $Location }
-    if (-not $loc) { $loc = Read-Default 'Azure region (Flex Consumption)' 'eastus' }
+    if (-not $loc) {
+        if (-not $Yes) { Show-FlexRegions }
+        $loc = Read-Default 'Azure region (Flex Consumption)' 'eastus'
+    }
     $checked = Test-FlexLocation $loc -Soft
     if ($checked) { $loc = $checked }
     $email = if ($AdminEmail) { $AdminEmail } elseif ($existing['ADMIN_EMAIL']) { $existing['ADMIN_EMAIL'] } else { Read-AlertMailbox }
@@ -1998,7 +2247,7 @@ function Install-Monitor {
         default {
             if ($existing.ContainsKey('RESPONSE_PERMISSIONS')) { $existing['RESPONSE_PERMISSIONS'] -eq 'true' }
             elseif ($Yes) { $true }
-            else { (Read-Default 'Grant the permissions for revoke sessions, block sign-in, and turn off inbox rules now? They stay off until you turn them on in the UI. (Y/n)' 'Y') -match '^(y|yes)$' }
+            else { Read-YesNo 'Allow response actions (revoke sessions, block sign-in, turn off inbox rules)? Automatic response is off by default.' $true }
         }
     }
     $graphRoles = @($script:GraphRolesBase)
@@ -2006,6 +2255,10 @@ function Install-Monitor {
     if ($respond) { $graphRoles += $script:GraphRolesResponse }
     $graphRoles = @($graphRoles | Select-Object -Unique)
     if ($respond) { $graphRoles = @($graphRoles | Where-Object { $_ -ne 'MailboxSettings.Read' }) }
+
+    # A first install: check the permissions before any change. On a rerun, the resource group
+    # exists: the person had the permissions for the first install.
+    if (-not $existingRg) { Confirm-Preflight (Get-Preflight $exchangeStep) }
 
     Write-Host ''
     Write-Host 'Plan' -ForegroundColor Cyan
@@ -2030,7 +2283,7 @@ function Install-Monitor {
     }
     Write-Info "Graph roles:     $($graphRoles -join ', ')"
     if ($DryRun) { Write-Info 'Dry run:         no change is made' }
-    Confirm-Or-Stop 'Continue?'
+    Confirm-Or-Stop 'Continue?' -DefaultYes
 
     Write-Step 'Register the resource providers'
     Register-Providers
@@ -2121,24 +2374,16 @@ function Install-Monitor {
     Write-Host ''
     Write-Host 'Done.' -ForegroundColor Green
     Write-Info "Management UI: https://$($script:HostName)/api/manage"
-    Write-Info 'Next:'
-    Write-Info '  1. Open the management UI. Add a proxycheck.io key: Settings > Suspicious sign-ins.'
-    Write-Info "  2. Add a mail rule so that '[M365 Alert]' mail does not go to junk."
-    Write-Info '  3. Check that unified audit logging is on (docs/GETTING_STARTED.md).'
-    if ($scope -eq 'mailbox') {
-        Write-Info "  4. To use another alert mailbox later: add it to the Exchange group $(Get-SendGroupName)"
-        Write-Info '     (Microsoft 365 admin center > Teams & groups > Active teams & groups), then change it'
-        Write-Info '     in the management UI: Settings > Email.'
-    }
-    else { Write-Info "  4. Optional: limit Mail.Send to the alert mailbox ($email): ./install.ps1 -MailSendScope mailbox" }
-    Write-Info 'The first audit content arrives after 12-24 hours. The "Starting state" report follows.'
-    Write-Info "To check the monitor later, also from a new session: $(Get-VerifyCommand)"
     Save-TenantRecord ([pscustomobject]@{
         tenantId = $script:TenantId; tenantName = $script:TenantName; domain = $script:TenantDomain
         domains = @($script:TenantDomains); subscriptionId = $script:SubId; name = $Name; location = $loc
         functionApp = $script:N.FunctionApp; hostName = $script:HostName; adminEmail = $shown
         updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') })
     Complete-Install $status $email $(if ($DryRun -or $script:Batch) { '' } else { Get-MailGrantState $scopeSetting })
+    if ($DryRun -or $script:Batch) { return }
+    # Last: the summary stays on the screen. The sign-out is after each step that uses the Azure CLI.
+    $signIn = Complete-SignIn
+    Write-Summary $status -Email $shown -Scope $scope -ScopeSetting $scopeSetting -Respond $respond -First (-not $existingRg) -SignIn $signIn
 }
 
 function Test-Monitor {
@@ -2312,7 +2557,7 @@ function Show-Usage {
 M365 ATO Monitor installer. Needs PowerShell 7.2 or later and the Azure CLI 2.60 or later.
 If the Azure CLI is missing or too old, the script asks to install or upgrade it.
 
-Install, or repair (run it again at any time):
+Install, or repair (run it again at any time). The script asks for a value that you do not give:
   ./install.ps1 -AdminEmail <alert mailbox> -Location <region>
 Install with the defaults and no questions:
   ./install.ps1 -AdminEmail <alert mailbox> -Yes
@@ -2352,6 +2597,7 @@ Options:
   -Yes                       Ask no questions and use the defaults: region eastus, Mail.Send for
                              every mailbox, the response permissions. Install or upgrade the
                              Azure CLI with no question. No wait for the first monitor run.
+                             No sign-out of the Azure CLI at the end.
   -Help                      Show this text. Details: Get-Help ./install.ps1 -Detailed
 '@
 }
