@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- `install.ps1` with `-MailSendScope mailbox`, started as a script file (`pwsh ./install.ps1`), no longer stops at the management UI app with "The term 'Set-ServicePrincipal' is not recognized". With `-UpdateAll`, the next installation also stopped, at the monitor app. Exchange Online has a cmdlet with the name of an installer function, and `Disconnect-ExchangeOnline` removed the function.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.
