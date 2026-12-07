@@ -64,9 +64,12 @@ lint-py: ## Check Python and JavaScript syntax; pyflakes if installed
 	else echo "node not installed: JavaScript check skipped"; fi
 	@echo "Python syntax OK"
 
-lint-ps: ## Check PowerShell syntax (needs pwsh)
+lint-ps: ## Check PowerShell syntax (needs pwsh), and the security rules if PSScriptAnalyzer is installed
 	@if command -v pwsh >/dev/null 2>&1; then pwsh -NoProfile -File tests/Test-PowerShellSyntax.ps1; \
 	else echo "pwsh not installed: PowerShell check skipped"; fi
+	@if command -v pwsh >/dev/null 2>&1 && pwsh -NoProfile -Command "if (Get-Module -ListAvailable PSScriptAnalyzer) { exit 0 } else { exit 1 }"; \
+	then pwsh -NoProfile -File tests/Test-PowerShellRules.ps1; \
+	else echo "PSScriptAnalyzer not installed: PowerShell security rules skipped (Install-PSResource PSScriptAnalyzer)"; fi
 
 # ---------------------------------------------------------------------------
 # Dev container (Docker): the same Python, PowerShell, Pester, and Azure CLI

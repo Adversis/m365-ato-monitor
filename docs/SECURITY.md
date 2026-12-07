@@ -161,8 +161,9 @@ The app does not follow a URL that fails the check, and logs an error. Because o
 | Triggers | `pull_request`, not `pull_request_target`. Code from a fork runs with a read-only token and no secrets. |
 | Secrets | None. CI does not deploy and has no Azure access. |
 | `install.ps1` tests | Pester tests run the script against a fake `az`. They make no network call |
+| Detection tests | `tests/test_must_alert.py` has records that an attacker can make. Each must alert. A change that hides or lowers one of them fails |
 | Workflow changes | zizmor checks `.github` on each run |
-| Code | bandit (Python, medium and high findings fail) on each run. CodeQL (`security-extended`, Python and JavaScript) on each push and weekly |
+| Code | bandit (Python, medium and high findings fail) on each run. PSScriptAnalyzer security rules for `install.ps1` and `scripts/*.ps1` on each run. CodeQL (`security-extended`: Python, JavaScript, and the workflows) on each push and weekly |
 | Repository practices | OpenSSF Scorecard weekly, published for the README badge |
 | Releases | A source archive with a signed build provenance attestation: `gh attestation verify m365-ato-monitor-vX.Y.Z.tar.gz --repo <owner>/m365-ato-monitor`. The release notes and a `.sha256` file have the SHA-256 of the archive. The SHA-256 finds a damaged download. It comes from the same release as the archive, so it does not show who made the archive. The attestation does |
 

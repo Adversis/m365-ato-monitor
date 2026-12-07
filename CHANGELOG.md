@@ -4,6 +4,10 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- CI runs the PSScriptAnalyzer security rules on `install.ps1` and `scripts/*.ps1`. The dev container pins PSScriptAnalyzer 1.25.0.
+- CodeQL also checks the GitHub Actions workflows.
+- New tests with records that an attacker can make (`tests/test_must_alert.py`). Each must alert. The first two: an allowed sender domain that starts with `-`, and a real record of a SAML signing certificate added to an app.
+
 ## 1.2.1 (2026-12-07)
 
 - `install.ps1` with `-MailSendScope mailbox`, started as a script file (`pwsh ./install.ps1`, for example from bash or zsh), no longer stops at the management UI app with "The term 'Set-ServicePrincipal' is not recognized". With `-UpdateAll`, the next installation also stopped, at the monitor app. Exchange Online has a cmdlet with the name of an installer function, and `Disconnect-ExchangeOnline` removed the function.

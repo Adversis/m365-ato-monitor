@@ -1,4 +1,5 @@
-# CodeQL static analysis of the Python and JavaScript code. Results go to
+# CodeQL static analysis of the Python and JavaScript code, and of the
+# GitHub Actions workflows. Results go to
 # Security > Code scanning. Code scanning in a private repository needs GitHub
 # Advanced Security, so the job runs only when the repository is public.
 # No Azure credentials.
@@ -31,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [python, javascript-typescript]
+        language: [python, javascript-typescript, actions]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
