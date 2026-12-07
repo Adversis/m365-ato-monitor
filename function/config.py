@@ -316,6 +316,8 @@ GEO_ANOMALY_ENABLED = _bool_env("GEO_ANOMALY_ENABLED", "true")
 # email. A correct password that stopped at MFA or Conditional Access is not a
 # failure here: it always alerts.
 LOGIN_ALERT_FAILED = _bool_env("LOGIN_ALERT_FAILED", "false")
+# Digest mode: send a high sign-in at once, in its own email. Off: it waits for the digest too.
+LOGIN_DIGEST_HIGH_NOW = _bool_env("LOGIN_DIGEST_HIGH_NOW", "false")
 # Alert when one Entra session (stolen cookie or token) appears in a second country.
 SESSION_CHECK_ENABLED = _bool_env("SESSION_CHECK_ENABLED", "true")
 # Alert when mail is read or sent from a VPN, proxy, hosting, Tor, or new-country IP that did

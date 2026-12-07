@@ -406,6 +406,8 @@ If you grant the response permissions after the monitor started (`-ResponsePermi
 
 The app queues each suspicious sign-in in Table Storage. When the oldest queued sign-in is `LOGIN_DIGEST_MINUTES` old, the next run sends one email for all queued sign-ins. `LOGIN_ALERT_CONFIDENCE` still applies. Compromise alerts do not change: they always send immediately.
 
+A high sign-in waits for the digest too. The digest subject then says HIGH. To send each high sign-in at once in its own email, turn on **Send high sign-ins at once** (`LOGIN_DIGEST_HIGH_NOW`).
+
 Digest mode needs Table Storage (`STORAGE_ACCOUNT_NAME`, which `install.ps1` sets). Without it, the app sends immediate emails. If you change back to `immediate`, the next run sends the sign-ins that are still in the queue.
 
 ## Make alert links open the exact user

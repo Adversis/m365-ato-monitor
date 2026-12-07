@@ -137,6 +137,9 @@ SETTINGS = (
     Setting("LOGIN_DIGEST_MINUTES", "signin", "Digest delay (minutes)",
             "Digest mode: send when the oldest queued sign-in is this old.",
             "int", minimum=0, maximum=1440),
+    Setting("LOGIN_DIGEST_HIGH_NOW", "signin", "Send high sign-ins at once",
+            "Digest mode: a high sign-in goes in its own email at once. Off: it waits for the digest. "
+            "The digest subject says HIGH when one sign-in in it is high.", "bool"),
     Setting("ALERT_DELIVERY", "webhook", "Send alerts by",
             "Where each alert goes. Reports (weekly, monthly, starting state) and the notices of changes "
             "in the management UI always go by email. With \"Webhook only\", an alert goes by email when "

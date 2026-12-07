@@ -105,7 +105,7 @@ IP reputation and a new country can raise the severity of a compromise finding. 
 
 | Type | Subject text | Severity | Confirm first | Automatic response |
 |---|---|---|---|---|
-| [`suspicious_signin`](#suspicious_signin) | Suspicious sign-in | Low, medium, or high (IP confidence) | — | None |
+| [`suspicious_signin`](#suspicious_signin) | Suspicious sign-in | Low, medium, or high (IP confidence). High for a correct password from a flagged IP on a new network | — | None |
 | [`new_country`](#new_country) | Sign-in from new country | High | — | `ANOMALY_ACTION` |
 | [`session_reuse`](#session_reuse) | Session reuse | High, or medium | No | If high |
 | [`mail_access`](#mail_access) | Mail access from a risky IP | High or medium | No | No |
@@ -146,6 +146,7 @@ Subject: `[M365 Alert] <LOW|MEDIUM|HIGH>: Suspicious sign-in - <user> from <IP>,
   | `failed` | The sign-in failed. 50126 is a wrong user name or password. The `Result` row explains other codes |
 
 - Compare the network with the user's usual sign-ins: Entra admin center > Users > the user > Sign-in logs. Does the user use this VPN? Is it the office?
+- If the email says "Rated high: correct password from a network that this user did not use before", the monitor saw no sign-in of the user from this network in its history. Ask the user whether they started to use this VPN or network.
 - For the full record: Microsoft Purview > Audit, operation `UserLoggedIn` or `UserLoginFailed`, the user, the time. Read `ClientIP`, `ExtendedProperties` (`UserAgent`, `RequestType`), `ErrorNumber` or `LogonError`, and `ObjectId` (the app the user signed in to).
 - Many failed sign-ins for one user, or from one IP for many users, are a password spray. Search the sign-in logs for the IP.
 
@@ -158,7 +159,7 @@ Subject: `[M365 Alert] <LOW|MEDIUM|HIGH>: Suspicious sign-in - <user> from <IP>,
 
 **If benign.** For a company VPN or office with fixed IPs, add the IPs to **Allowed IPs and ranges**. For a mobile carrier, add its ASN to **Allowed networks (ASNs)**. If you get too many emails, use digest mode or change **Which suspicious sign-ins send email**. Each option hides something: see [Options for expected alerts](#options-for-expected-alerts).
 
-**Severity.** The badge shows the IP confidence, not the result. High: Tor, compromised server, or a proxy with recorded attacks. Medium: VPN, other proxy, hosting, inference engine, or risk 66 or more. Low: risk at or above the threshold. A `success` or `correct password` result needs action at each level.
+**Severity.** The badge shows the IP confidence, not the result. One exception: the badge is HIGH for a correct password (`success` or `correct password`) when the user did not use the network (/24 or /48) of this flagged IP before. A clean IP gives no alert, also from a new network. The monitor needs 14 days of sign-in history for the user to tell. High confidence: Tor, compromised server, or a proxy with recorded attacks. Medium: VPN, other proxy, hosting, inference engine, or risk 66 or more. Low: risk at or above the threshold. A `success` or `correct password` result needs action at each level.
 
 **How often.** One sign-in writes several audit records, seconds apart (one for each app). The monitor sends one alert for each user, IP, and result (success or failure) in a UTC day. A success after failures from the same IP sends a second alert. Some records have the user "Not Available": the monitor takes the user from another record of the same sign-in session, or from the record's actor.
 
@@ -633,7 +634,7 @@ Use the narrowest option. Most expected alerts are one-time events: confirm them
 | **Treat iCloud Private Relay as normal** (`PRIVATE_RELAY_TRUSTED`, on by default) | Settings > Allowlists | Suspicious sign-in alerts for Apple relay IPs | New-country, session, and compromise alerts |
 | **Internal mail domains** (`INTERNAL_DOMAINS`) | Settings > Allowlists | Forwarding, copy, and folder sharing alerts to those domains, for all users | Delete, hidden folder, and keyword patterns |
 | **Which suspicious sign-ins send email** (`LOGIN_ALERT_CONFIDENCE`) | Settings > Suspicious sign-ins | Email for lower-confidence sign-ins. `off`: all suspicious sign-in email. They are still logged in Application Insights | New-country, session, and compromise alerts |
-| **Email format: digest** (`LOGIN_ALERT_MODE`) | Settings > Suspicious sign-ins | Nothing. It puts sign-in alerts into one email | All alerts |
+| **Email format: digest** (`LOGIN_ALERT_MODE`) | Settings > Suspicious sign-ins | Nothing. It puts sign-in alerts into one email. A high sign-in waits too, unless **Send high sign-ins at once** is on | All alerts |
 | Detection lists (keywords, user agents, OAuth scopes) | Settings > Detection lists | A removed entry no longer alerts, for all users | Other entries |
 | **Alert types that send email** (`ALERTS_OFF`) | Settings > Alerts | All email for that type, and its automatic response. The detection is only logged | Other types |
 

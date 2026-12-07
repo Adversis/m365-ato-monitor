@@ -517,16 +517,42 @@ def _run_login_check(events_table, ip_cache_table, processed_keys: set, login_ev
         raise RuntimeError("Sign-in checks remain neither delivered nor queued")
 
 
+NEW_NETWORK_REASON = "Rated high: correct password from a network that this user did not use before."
+
+
+def signin_rating(event: dict, ip: str, analysis: dict, geo_table=None) -> tuple:
+    """(severity, reason) of a suspicious sign-in (a flagged IP). The journal, the mutes, the email,
+    and the digest read this result.
+
+    high: the IP check gives high confidence (no reason), or the password was correct (a success,
+    or stopped at MFA or Conditional Access) from a network that the user did not use before
+    (signin_networks.known() is False). known() is None without 14 days of network history, or
+    without ``geo_table``: then the IP check alone decides. medium: everything else.
+    """
+    if analysis.get("confidence") == "high":
+        return "high", ""
+    user = str(event.get("UserId", ""))
+    if geo_table is not None and "@" in user and geo_monitor.sign_in_outcome(event) in ("success", "password_ok"):
+        when = journal.event_time(event, datetime.now(timezone.utc))
+        if signin_networks.known(signin_networks.view(geo_table, user), ip, when) is False:
+            return "high", NEW_NETWORK_REASON
+    return "medium", ""
+
+
 def _signin_finding(event: dict, ip: str, analysis: dict) -> dict:
-    """A suspicious sign-in in the shape of a finding (journal, mutes)."""
+    """A suspicious sign-in in the shape of a finding (journal, mutes). ``analysis["level"]`` and
+    ``["level_reason"]`` come from signin_rating(); without them, the IP check alone decides."""
     location = ", ".join(str(p) for p in (analysis.get("city"), analysis.get("country"))
                          if p and p != "Unknown")
+    level = analysis.get("level") or signin_rating(event, ip, analysis)[0]
+    reason = str(analysis.get("level_reason") or "")
     return {
         "type": "suspicious_signin",
-        "severity": "high" if analysis.get("confidence") == "high" else "medium",
+        "severity": level,
         "user": str(event.get("UserId", "")),
         "description": (f"Sign-in ({login_result(event)}) from {ip}: {', '.join(analysis.get('flags', []))}, "
-                        f"{analysis.get('org', '')}" + (f", {location}" if location else "")),
+                        f"{analysis.get('org', '')}" + (f", {location}" if location else "")
+                        + (f". {reason}" if reason else "")),
         "ip": ip, "event": event,
         **network_fields(analysis),
     }
@@ -566,6 +592,8 @@ def _alert_signin(events_table, event: dict, event_key: str, ip: str, analysis: 
     """
     if not should_email_login(analysis["confidence"]):
         return True
+    level, reason = signin_rating(event, ip, analysis, geo_monitor.table_client() if events_table is not None else None)
+    analysis = {**analysis, "level": level, "level_reason": reason}
     finding = _signin_finding(event, ip, analysis)
     key = f"signin_{event_key}"
     now = datetime.now(timezone.utc)
@@ -628,7 +656,9 @@ def _alert_signin_once(events_table, event: dict, event_key: str, ip: str, analy
         logging.info(f"Suspicious sign-in, no email ({suppressed}: {action}): User={finding['user']}, IP={ip}")
         journal.record(jt, finding, key, suppressed, action=action, now=now)
         return True
-    if config.LOGIN_ALERT_MODE == "digest" and events_table is not None:
+    # Digest mode: a high sign-in waits for the digest too, unless LOGIN_DIGEST_HIGH_NOW is on.
+    digest = config.LOGIN_ALERT_MODE == "digest" and events_table is not None
+    if digest and not (finding["severity"] == "high" and config.LOGIN_DIGEST_HIGH_NOW):
         try:
             queue_login_for_digest(event_key, _digest_entry(event, ip, analysis), events_table)
         except Exception as e:
@@ -1275,6 +1305,8 @@ def _digest_entry(event: dict, ip: str, analysis: dict) -> dict:
         "result": login_result(event),
         "flags": ", ".join(analysis.get("flags", [])),
         "confidence": analysis.get("confidence", ""),
+        "level": str(analysis.get("level") or ""),
+        "reason": str(analysis.get("level_reason") or ""),
         "risk": analysis.get("risk_score", 0),
         "org": str(analysis.get("org", "")),
         "location": ", ".join(p for p in (city, country) if p and p != "Unknown"),

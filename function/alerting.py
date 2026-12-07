@@ -694,7 +694,10 @@ def send_suspicious_login_alert(event: dict, ip: str, analysis: dict, outbox=Non
     raw_user = str(event.get("UserId", "Unknown"))
     result = login_result(event)
     confidence = str(analysis.get("confidence") or "low").lower()
-    level = "high" if confidence == "high" else "medium"
+    # function_app.signin_rating() sets "level". Without it (self-test), the IP check alone decides.
+    level = str(analysis.get("level") or ("high" if confidence == "high" else "medium"))
+    reason = str(analysis.get("level_reason") or "")
+    label = "HIGH" if level == "high" else confidence.upper()
     flags = _flag_text(analysis.get("flags", []))
     org = str(analysis.get("org") or "Unknown")
     asn = str(analysis.get("asn") or "")
@@ -709,6 +712,7 @@ def send_suspicious_login_alert(event: dict, ip: str, analysis: dict, outbox=Non
              f"{_e(network)}, {_e(location)}")
     parts = [
         _p(_signin_sentence(raw_user, result, where)),
+        _notice("high", f"<strong>{_e(reason)}</strong>") if reason else "",
         _session_note(event),
         _related(related),
         _notice("info", "Many alerts like this are legitimate VPN use. If this IP is a known corporate "
@@ -738,16 +742,17 @@ def send_suspicious_login_alert(event: dict, ip: str, analysis: dict, outbox=Non
     ]
     body = _document(
         preheader=f"{raw_user}: {result} sign-in from {ip} ({flags}, {location})",
-        level=level, badge=confidence.upper(), kicker="Suspicious sign-in",
+        level=level, badge=label, kicker="Suspicious sign-in",
         title=f"Sign-in from a {flags} address",
         body="".join(parts),
         footer_note=f"Settings: {_inline_code('LOGIN_ALERT_CONFIDENCE=' + config.LOGIN_ALERT_CONFIDENCE)}, "
                     f"{_inline_code('LOGIN_ALERT_MODE=' + config.LOGIN_ALERT_MODE)}. For fewer emails, "
                     "see docs/HOW_TO.md.",
     )
-    subject = (f"{ALERT_TAG} {confidence.upper()}: Suspicious sign-in - {raw_user} from {ip}, "
+    subject = (f"{ALERT_TAG} {label}: Suspicious sign-in - {raw_user} from {ip}, "
                f"{_subject_result(result)}")
-    return _deliver(subject, body, outbox, summary=f"{raw_user}: {result} sign-in from {ip} ({flags}{service}, {network}, {location}).",
+    summary = f"{raw_user}: {result} sign-in from {ip} ({flags}{service}, {network}, {location})." + (f" {reason}" if reason else "")
+    return _deliver(subject, body, outbox, summary=summary,
                     link=ui_link("user", raw_user) if "@" in raw_user else "")
 
 
@@ -846,7 +851,9 @@ def send_login_digest(entries: list, outbox=None) -> bool:
     """Send one email that lists several queued suspicious sign-ins."""
     count = len(entries)
     ordered = sorted(entries, key=lambda x: str(x.get("creation_time", "")), reverse=True)
-    top = "high" if any(str(e.get("confidence")) == "high" for e in entries) else "medium"
+    # "level" comes from function_app.signin_rating(). An entry queued before it existed has only "confidence".
+    top = "high" if any(str(e.get("level") or "") == "high" or str(e.get("confidence")) == "high"
+                        for e in entries) else "medium"
 
     cards = []
     for e in ordered:
@@ -857,6 +864,7 @@ def send_login_digest(entries: list, outbox=None) -> bool:
             f'<strong>{_e(e.get("user", ""))}</strong> &middot; {_e(result)}<br>'
             f'<span style="color:{_TEXT};">{_e(e.get("ip", ""))} &middot; {_e(flags)} &middot; '
             f'risk {_e(e.get("risk", ""))}/100 &middot; {_e(str(e.get("confidence", "")))} confidence</span><br>'
+            + (f'<strong style="color:{_LEVELS["high"][0]};">{_e(e["reason"])}</strong><br>' if e.get("reason") else "") +
             f'<span style="color:{_MUTED};font-size:13px;">{_e(e.get("org", ""))} &middot; '
             f'{_e(e.get("location", "") or "unknown")} &middot; {_e(_fmt_time(e.get("creation_time")))}</span>'
             f'</td></tr>'
