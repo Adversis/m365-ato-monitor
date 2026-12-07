@@ -493,6 +493,18 @@ Describe 'Install on an empty subscription' {
         }
     }
 
+    It 'names the subscription of the run in each az call that works on a subscription' {
+        $scoped = @($global:Fake.Calls | Where-Object { $_.Args[0] -notin $script:AzNoSubscription })
+        $scoped.Count | Should -BeGreaterThan 10
+        foreach ($call in $scoped) { $call.Line | Should -Match ' --subscription sub-1( |$)' }
+    }
+
+    It 'adds no subscription to Entra ID and REST calls' {
+        $calls = @($global:Fake.Calls | Where-Object { $_.Args[0] -in 'ad', 'rest' })
+        $calls.Count | Should -BeGreaterThan 10
+        foreach ($call in $calls) { $call.Args | Should -Not -Contain '--subscription' -Because $call.Line }
+    }
+
     It 'creates the deployment container before the Function App' {
         $order = [string[]]@($global:Fake.Calls.Line)
         $container = [array]::FindIndex($order, [Predicate[string]]{ param($l) $l -match '^rest --method PUT .*containers/deployments' })
@@ -1240,6 +1252,12 @@ Describe 'A second tenant (-Tenant)' {
         $script:TenantId | Should -Be $global:FabrikamId
     }
 
+    It 'names the subscription of the second tenant in each az call of that install' {
+        $scoped = @($global:Fake.Calls | Where-Object { $_.Args[0] -notin $script:AzNoSubscription })
+        $scoped.Count | Should -BeGreaterThan 10
+        foreach ($call in $scoped) { $call.Line | Should -Match ' --subscription sub-2( |$)' }
+    }
+
     It 'sets the Azure CLI back to the earlier subscription' {
         (Invoke-Az account show).id | Should -Be 'sub-1'
     }
@@ -1359,7 +1377,7 @@ Describe 'Uninstall' {
         $DryRun = $false; $Yes = $false; $Name = 'm365-ato-monitor'; $SubscriptionId = ''
         Remove-Monitor
         (Get-Calls '^ad app delete').Count | Should -Be 2
-        (Get-Calls '^group delete --name rg-m365-ato-monitor').Count | Should -Be 1
+        (Get-Calls '^group delete --name rg-m365-ato-monitor .*--subscription sub-1( |$)').Count | Should -Be 1
     }
 
     It 'stops when the typed name does not match' {
@@ -1438,6 +1456,24 @@ Describe 'Retry while new objects replicate' {
 }
 
 Describe 'Invoke-Az' {
+    It 'adds the subscription of the run only to calls that work on a subscription' {
+        New-FakeAzure
+        $script:SubId = 'sub-1'
+        foreach ($call in @(@('group', 'show', '--name', 'rg'), @('ad', 'app', 'list', '--display-name', 'x'),
+                            @('rest', '--method', 'GET', '--url', 'https://graph.microsoft.com/v1.0/me'),
+                            @('group', 'show', '--name', 'rg', '--subscription', 'sub-9'))) {
+            try { $null = Invoke-Az @call } catch { }
+        }
+        $script:SubId = ''
+        try { $null = Invoke-Az group show --name rg } catch { }
+        $lines = @($global:Fake.Calls.Line)
+        $lines[0] | Should -Match '^group show --name rg --subscription sub-1 '
+        $lines[1] | Should -Not -Match '--subscription'
+        $lines[2] | Should -Not -Match '--subscription'
+        $lines[3] | Should -Match '^group show --name rg --subscription sub-9 --only-show-errors'
+        $lines[4] | Should -Not -Match '--subscription'
+    }
+
     It 'refuses an argument that az.cmd on Windows cannot take' {
         New-FakeAzure
         { Invoke-Az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals(appId='x')" } | Should -Throw '*az.cmd*'
