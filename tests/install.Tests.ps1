@@ -308,11 +308,12 @@ BeforeAll {
     function New-FakeExchange([bool]$InScope = $true, [bool]$OldObjects = $false, [string]$OldAppAssignment = '') {
         $global:Exo = [ordered]@{ Calls = [System.Collections.Generic.List[string]]::new(); Group = $null
             Members = @(); Sp = $false; Scope = $null; Assignments = @{}; InScope = $InScope; OldScope = $OldObjects
-            TenantId = 'tenant-1'; NoMailbox = @() }
+            TenantId = 'tenant-1'; NoMailbox = @(); CommandName = @() }
         if ($OldObjects) { $global:Exo.Assignments['M365 ATO Monitor Mail.Send'] = 'sp-old' }
         if ($OldAppAssignment) { $global:Exo.Assignments[$OldAppAssignment] = 'sp-deleted-app' }
     }
-    function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string]$UserPrincipalName, [switch]$Device)
+    function global:Connect-ExchangeOnline { [CmdletBinding()] param([switch]$ShowBanner, [string]$UserPrincipalName, [switch]$Device, [string[]]$CommandName)
+        $global:Exo.CommandName = @($CommandName)
         $global:Exo.Calls.Add("Connect-ExchangeOnline device=$Device $UserPrincipalName".TrimEnd()) }
     function global:Disconnect-ExchangeOnline { [CmdletBinding(SupportsShouldProcess)] param() $global:Exo.Calls.Add('Disconnect-ExchangeOnline') }
     function global:Get-ConnectionInformation { [CmdletBinding()] param() [pscustomobject]@{ TenantID = $global:Exo.TenantId } }
@@ -697,6 +698,10 @@ Describe 'Mail.Send for the alert mailbox only (-MailSendScope mailbox)' {
 
     It 'signs in to Exchange Online with a device code (a URL and a code; no browser opens)' {
         Get-ExoCalls '^Connect-ExchangeOnline device=True$' | Should -HaveCount 1
+    }
+
+    It 'loads only the Exchange Online cmdlets that the script uses (-CommandName)' {
+        $global:Exo.CommandName | Should -Be $script:ExchangeCmdlets
     }
 
     It 'makes a hidden mail-enabled security group with the alert mailbox as the member' {
@@ -1364,6 +1369,30 @@ Describe 'Uninstall' {
         $DryRun = $false; $Yes = $false; $Name = 'm365-ato-monitor'; $SubscriptionId = ''
         { Remove-Monitor } | Should -Throw '*did not match*'
         Get-Calls '^group delete' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Exchange Online cmdlets' {
+    BeforeAll {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '..' 'install.ps1'), [ref]$null, [ref]$null)
+        $defined = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+        $called = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
+            ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -match '^[A-Za-z]+-[A-Za-z0-9]+$' } | Sort-Object -Unique)
+        # Not a function of the script and not a command of a PowerShell module: a command that
+        # Exchange Online gives. The fake cmdlets of this file have no module.
+        $external = @($called | Where-Object { $_ -notin $defined } | Where-Object {
+                $cmd = Get-Command -Name $_ -ErrorAction SilentlyContinue | Select-Object -First 1
+                -not $cmd -or -not $cmd.ModuleName })
+    }
+
+    It 'loads each Exchange Online cmdlet that the script calls, and no other' {
+        # These three are in the module ExchangeOnlineManagement. The session gives the others.
+        $module = 'Connect-ExchangeOnline', 'Disconnect-ExchangeOnline', 'Get-ConnectionInformation'
+        @($external | Where-Object { $_ -notin $module }) | Should -Be @($script:ExchangeCmdlets | Sort-Object)
+    }
+
+    It 'has no function with the name of an Exchange Online cmdlet that it loads' {
+        @($defined | Where-Object { $_ -in $script:ExchangeCmdlets }) | Should -BeNullOrEmpty
     }
 }
 

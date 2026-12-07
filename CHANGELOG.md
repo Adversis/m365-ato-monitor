@@ -4,6 +4,13 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+## 1.2.1 (2026-12-07)
+
+- `install.ps1` with `-MailSendScope mailbox`, started as a script file (`pwsh ./install.ps1`, for example from bash or zsh), no longer stops at the management UI app with "The term 'Set-ServicePrincipal' is not recognized". With `-UpdateAll`, the next installation also stopped, at the monitor app. Exchange Online has a cmdlet with the name of an installer function, and `Disconnect-ExchangeOnline` removed the function.
+- The installer loads only the Exchange Online cmdlets that it uses (`Connect-ExchangeOnline -CommandName`). Then no other Exchange Online cmdlet can replace a function of the installer.
+- `install.ps1 -DryRun` no longer stops with "(ResourceNotFound)" when the monitor app or the managed identity exists but a resource that the run would make does not, for example the action group. The dry run shows the role assignment as a plan line.
+- The text about the response permissions is correct now. Management UI admins can use the response actions on the user page as soon as the permissions are granted. Only the automatic response stays off until you turn it on. Before, the help and the docs said that the actions stay off.
+
 ## 1.2.0 (2026-12-07)
 
 - After an install from your computer, the installer asks whether to sign out of the Azure CLI. Enter signs out. The Azure CLI keeps a sign-in token in a file on the computer, and software that reads it can act as your account. The installer does not ask in Azure Cloud Shell or with `-Yes`.

@@ -54,8 +54,9 @@
 
 .PARAMETER ResponsePermissions
     yes: grant the Graph permissions for revoke sessions, block sign-in, and
-    turn off inbox rules now. The actions stay off until you turn them on in
-    the management UI. no: email only. ask (default): ask.
+    turn off inbox rules now. Management UI admins can then use these actions
+    on the user page. The automatic response stays off until you turn it on
+    in the management UI. no: email only. ask (default): ask.
 
 .PARAMETER MailSendScope
     tenant (default): Graph Mail.Send for every mailbox. The app can send as
@@ -124,10 +125,11 @@
 .PARAMETER Yes
     Do not ask questions. Use the parameters and the defaults: the region
     eastus, Mail.Send for every mailbox (-MailSendScope tenant), and the
-    response permissions (they stay off until you turn them on). If the Azure
-    CLI is missing or too old, install or upgrade it with no question. The
-    script does not wait for the first monitor run: run -Verify later. The
-    script does not sign out of the Azure CLI at the end: run az logout.
+    response permissions (management UI admins can use the actions, and the
+    automatic response stays off until you turn it on). If the Azure CLI is
+    missing or too old, install or upgrade it with no question. The script
+    does not wait for the first monitor run: run -Verify later. The script
+    does not sign out of the Azure CLI at the end: run az logout.
 
 .PARAMETER Help
     Show a short summary of the commands and options (also --help).
@@ -1035,6 +1037,18 @@ $script:OldAssignmentName = 'M365 ATO Monitor Mail.Send'
 
 function Get-SendGroupName { return "$($script:N.Base)-senders" }
 
+# The Exchange Online cmdlets that this script calls. Connect-ExchangeOnline loads only these
+# (-CommandName). Disconnect-ExchangeOnline removes each name that the sign-in loaded, also a
+# function of this script with the same name. With this list, no other Exchange Online cmdlet
+# can do that. A test compares the list with the commands in the script.
+$script:ExchangeCmdlets = @(
+    'Add-DistributionGroupMember', 'Get-DistributionGroup', 'Get-DistributionGroupMember',
+    'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'Get-Recipient', 'Get-ServicePrincipal',
+    'New-DistributionGroup', 'New-ManagementRoleAssignment', 'New-ManagementScope', 'New-ServicePrincipal',
+    'Remove-ManagementRoleAssignment', 'Remove-ManagementScope', 'Set-DistributionGroup',
+    'Set-ManagementScope', 'Test-ServicePrincipalAuthorization'
+)
+
 function Connect-Exchange {
     Write-Info 'This step is for -MailSendScope mailbox only. To skip it, press Ctrl+C and run the script again'
     Write-Info 'with -MailSendScope tenant: no Exchange Online module and no Exchange Online sign-in.'
@@ -1052,7 +1066,7 @@ function Connect-Exchange {
     Write-Info "Sign in to Exchange Online as $($script:MeUpn) or another Exchange Administrator or Global Administrator"
     Write-Info "of $(Get-TenantLabel): open the URL below in any browser and enter the code."
     Write-Info 'The monitor sends a "Device code sign-in" alert for this sign-in. That alert is expected.'
-    try { $null = Connect-ExchangeOnline -Device -ShowBanner:$false -ErrorAction Stop }
+    try { $null = Connect-ExchangeOnline -Device -ShowBanner:$false -CommandName $script:ExchangeCmdlets -ErrorAction Stop }
     catch {
         $why = ("$_" -replace '\s+', ' ').Trim()
         $fix = if ($why -match 'AADSTS53003|AADSTS50105|blocked|Conditional Access') {
@@ -2593,8 +2607,9 @@ Options:
                              (a URL and a code). A first install asks. Type the word tenant or
                              mailbox, not an address.
   -ResponsePermissions <a>   ask (default), yes, or no: the permissions for revoke sessions,
-                             block sign-in, and turn off inbox rules. They stay off until you
-                             turn them on in the management UI.
+                             block sign-in, and turn off inbox rules. Management UI admins can
+                             then use these actions on the user page. The automatic response
+                             stays off until you turn it on in the management UI.
   -UiAdmins <upn>,<upn>      More management UI admins. You get the role automatically.
   -UiSessionHours <1-24>     How long a management UI sign-in lasts. Default: 8 hours. Later runs
                              keep the value.
