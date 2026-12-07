@@ -53,7 +53,7 @@ def one(event):
 
 
 ALERT = "An app credential gives access that does not need a user sign-in or MFA."
-NOTE = "The keys are the pair that SAML single sign-on adds"
+NOTE = "The new keys have the form of a SAML signing certificate."
 
 
 def saml(event) -> bool:
@@ -64,7 +64,7 @@ def test_signing_pair_gets_the_note():
     description = one(record([SIGN, VERIFY]))["description"]
     assert description.startswith("A secret or certificate was added to the service principal 'Example SSO app'.")
     assert ALERT in description and NOTE in description
-    assert "Ask the person who made the change if they set up or renewed single sign-on" in description
+    assert "An attacker can add the same keys. Confirm with the person who made the change." in description
     assert "CN=Example SSO" not in description          # the name comes from the record: not in the text
     assert saml(record([SIGN, VERIFY]))
 
@@ -144,3 +144,13 @@ def test_a_record_without_key_details_alerts_as_before():
     event["ModifiedProperties"] = []
     assert not saml(event)
     assert "SAML" not in one(event)["description"]
+
+
+def test_a_real_record_from_saml_setup_gets_the_note():
+    """The record that SAML setup in a test tenant wrote (Graph addTokenSigningCertificate)."""
+    from pathlib import Path
+    event = json.loads((Path(__file__).parent / "records" / "app_credential_saml_signing_certificate.json").read_text())
+    finding = one(event)
+    assert finding["severity"] == "medium"
+    assert NOTE in finding["description"]
+    assert saml(event)

@@ -1531,9 +1531,9 @@ def _app_credential_finding(event: dict) -> Optional[dict]:
         saml = not is_app and _adds_token_signing_certificate(event)
     except Exception:   # the note must never drop the alert
         saml = False
-    note = (" The keys are the pair that SAML single sign-on adds when it is set up or renewed (a token-signing "
-            "certificate). Ask the person who made the change if they set up or renewed single sign-on for this "
-            "app. Anyone who can change the app can add such a pair." if saml else "")
+    # Risk first: the pair is normal for single sign-on, and an attacker can add the same pair.
+    note = (" The new keys have the form of a SAML signing certificate. Single sign-on setup adds such keys. "
+            "An attacker can add the same keys. Confirm with the person who made the change." if saml else "")
     return _finding("app_credential", "medium", _user(event),
                     f"A secret or certificate was added to the {kind} '{app}'. An app credential "
                     f"gives access that does not need a user sign-in or MFA.{note}", event)

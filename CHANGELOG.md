@@ -4,6 +4,8 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- Webhook alerts carry the alert severity: the JSON format has a `severity` field. New setting **Lowest severity sent to the webhook** (`WEBHOOK_MIN_SEVERITY`, default `low`): an alert below it goes by email, and also to the webhook if the email fails.
+- The app credential alert says when the new keys have the form of a SAML signing certificate. Single sign-on setup adds such keys, and so can an attacker. The severity stays medium.
 - `install.ps1` names the subscription of the run in each `az` call that works on a subscription (`--subscription`). Before, those calls used the default subscription of the Azure CLI. Another terminal can change that default while the script runs.
 - CI runs the PSScriptAnalyzer security rules on `install.ps1` and `scripts/*.ps1`. The dev container pins PSScriptAnalyzer 1.25.0.
 - CodeQL also checks the GitHub Actions workflows.
