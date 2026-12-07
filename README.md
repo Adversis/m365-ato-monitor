@@ -168,7 +168,7 @@ Open the `/api/manage` link that the installer prints. Sign in with the account 
 | Domains and federation | Federation set on a domain; a domain added | High or medium |
 | Protection turned off | Unified audit logging off; external auto-forwarding allowed; an anti-phishing policy removed | High or medium |
 | Risky sign-in methods | Legacy authentication (password only, no MFA); device code sign-in; an attack tool or a scripting library in the user agent | High or medium |
-| Suspicious sign-in IP | A sign-in from a VPN, Tor, proxy, or hosting address | Low to high |
+| Suspicious sign-in IP | A sign-in from a VPN, Tor, proxy, or hosting address | Low to high. High for a correct password from such an address on a network that the user did not use before |
 | New country | A successful sign-in from a country that is new for the user. The monitor learns each user's countries for 14 days first | High |
 | Stolen session | One sign-in session used from two countries, or used in the same country from a VPN, proxy, hosting, or Tor IP that did not sign in | High or medium |
 | Mail access from a risky IP | Mail read or sent from a VPN, proxy, hosting, or new-country IP that did not sign in as the user in the last 7 days | High or medium |

@@ -437,6 +437,7 @@ The defaults come from `function/config.py`, or from a Function App setting that
 | `LOGIN_ALERT_FAILED` | false | Include wrong-password attempts in suspicious IP, automation-client, and attack-tool emails. The normal alert rules still apply to MFA and Conditional Access blocks |
 | `LOGIN_ALERT_MODE` | immediate | `immediate` (one email per sign-in) or `digest` |
 | `LOGIN_DIGEST_MINUTES` | 60 | Digest mode: age of the oldest queued sign-in before the digest goes |
+| `LOGIN_DIGEST_HIGH_NOW` | false | Digest mode: send a high sign-in at once, in its own email |
 | `GEO_ANOMALY_ENABLED` | true | Alert on a sign-in from a country that is new for the user |
 | `HOME_COUNTRIES` | (empty) | Country codes that are never new, for example `US,CA` |
 | `SESSION_CHECK_ENABLED` | true | Alert when one session is used from two countries, or moves to a risky IP |
