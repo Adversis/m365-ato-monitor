@@ -239,7 +239,7 @@ cd m365-ato-monitor
 |---|---|---|
 | Does not ask "Continue?" | It prints the plan and starts to make changes at once. You cannot check the tenant, the subscription, and the permissions first | Run the same command with `-DryRun` added first. A dry run makes no change |
 | Gives the app Graph `Mail.Send` for every mailbox | Code that runs as the monitor app can send email as any user of the tenant. The install needs no Exchange Online module and no Exchange Online sign-in | `-MailSendScope mailbox`: only the alert mailbox. This adds an Exchange Online sign-in ([How the monitor sends email](#how-the-monitor-sends-email)) |
-| Gives the app the response permissions | The app can revoke sessions, block sign-in, and turn off inbox rules. The monitor does not do these things until you turn the responses on in the management UI | `-ResponsePermissions no` |
+| Gives the app the response permissions | The app can revoke sessions, block sign-in, and turn off inbox rules. Management UI admins can use these actions on the user page. The monitor does not do them automatically until you turn on the automatic response in the management UI | `-ResponsePermissions no` |
 | Installs a missing Azure CLI, and upgrades one older than 2.60 | It changes software on this computer (Windows: winget. macOS: Homebrew) | Install the Azure CLI before you start |
 | Uses the region `eastus` | The Azure resources are in East US | `-Location <region>` |
 | Uses the current subscription of the Azure CLI | If you have more than one subscription, check that it is the correct one: `az account show` | `-SubscriptionId <ID>` |

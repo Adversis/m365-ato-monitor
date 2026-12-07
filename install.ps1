@@ -54,8 +54,9 @@
 
 .PARAMETER ResponsePermissions
     yes: grant the Graph permissions for revoke sessions, block sign-in, and
-    turn off inbox rules now. The actions stay off until you turn them on in
-    the management UI. no: email only. ask (default): ask.
+    turn off inbox rules now. Management UI admins can then use these actions
+    on the user page. The automatic response stays off until you turn it on
+    in the management UI. no: email only. ask (default): ask.
 
 .PARAMETER MailSendScope
     tenant (default): Graph Mail.Send for every mailbox. The app can send as
@@ -124,10 +125,11 @@
 .PARAMETER Yes
     Do not ask questions. Use the parameters and the defaults: the region
     eastus, Mail.Send for every mailbox (-MailSendScope tenant), and the
-    response permissions (they stay off until you turn them on). If the Azure
-    CLI is missing or too old, install or upgrade it with no question. The
-    script does not wait for the first monitor run: run -Verify later. The
-    script does not sign out of the Azure CLI at the end: run az logout.
+    response permissions (management UI admins can use the actions, and the
+    automatic response stays off until you turn it on). If the Azure CLI is
+    missing or too old, install or upgrade it with no question. The script
+    does not wait for the first monitor run: run -Verify later. The script
+    does not sign out of the Azure CLI at the end: run az logout.
 
 .PARAMETER Help
     Show a short summary of the commands and options (also --help).
@@ -902,7 +904,10 @@ function Set-Application([string]$DisplayName, [hashtable]$Properties) {
 # Entra admin center > Enterprise applications.
 $script:SpTags = @('WindowsAzureActiveDirectoryIntegratedApp', $script:Tag)
 
-function Set-ServicePrincipal([string]$AppId, [bool]$AssignmentRequired) {
+# Not Set-ServicePrincipal: Exchange Online has a cmdlet with that name. When the installer is started
+# as a script file (`pwsh ./install.ps1`), Connect-ExchangeOnline imports it, and
+# Disconnect-ExchangeOnline removes the name and this function with it.
+function Set-AppServicePrincipal([string]$AppId, [bool]$AssignmentRequired) {
     if ($DryRun -and $AppId -like '00000000*') {
         Write-Change 'Create the service principal of the new app registration'
         return Set-New ([pscustomobject]@{ id = '00000000-0000-0000-0000-000000000000' })
@@ -962,7 +967,7 @@ function Set-MonitorApp([string[]]$GraphRoles, [string]$IdentityPrincipalId, [st
            resourceAccess = @($GraphRoles | ForEach-Object { @{ id = (Get-AppRoleId $graphSp $_); type = 'Role' } }) }
     )
     $app = Set-Application $script:N.AppReg @{ requiredResourceAccess = $access }
-    $sp = Set-ServicePrincipal $app.appId $false
+    $sp = Set-AppServicePrincipal $app.appId $false
     Write-Ok "Monitor app: $($app.appId)"
 
     # Federated credential: the managed identity is the app's only credential.
@@ -1032,6 +1037,18 @@ $script:OldAssignmentName = 'M365 ATO Monitor Mail.Send'
 
 function Get-SendGroupName { return "$($script:N.Base)-senders" }
 
+# The Exchange Online cmdlets that this script calls. Connect-ExchangeOnline loads only these
+# (-CommandName). Disconnect-ExchangeOnline removes each name that the sign-in loaded, also a
+# function of this script with the same name. With this list, no other Exchange Online cmdlet
+# can do that. A test compares the list with the commands in the script.
+$script:ExchangeCmdlets = @(
+    'Add-DistributionGroupMember', 'Get-DistributionGroup', 'Get-DistributionGroupMember',
+    'Get-ManagementRoleAssignment', 'Get-ManagementScope', 'Get-Recipient', 'Get-ServicePrincipal',
+    'New-DistributionGroup', 'New-ManagementRoleAssignment', 'New-ManagementScope', 'New-ServicePrincipal',
+    'Remove-ManagementRoleAssignment', 'Remove-ManagementScope', 'Set-DistributionGroup',
+    'Set-ManagementScope', 'Test-ServicePrincipalAuthorization'
+)
+
 function Connect-Exchange {
     Write-Info 'This step is for -MailSendScope mailbox only. To skip it, press Ctrl+C and run the script again'
     Write-Info 'with -MailSendScope tenant: no Exchange Online module and no Exchange Online sign-in.'
@@ -1049,7 +1066,7 @@ function Connect-Exchange {
     Write-Info "Sign in to Exchange Online as $($script:MeUpn) or another Exchange Administrator or Global Administrator"
     Write-Info "of $(Get-TenantLabel): open the URL below in any browser and enter the code."
     Write-Info 'The monitor sends a "Device code sign-in" alert for this sign-in. That alert is expected.'
-    try { $null = Connect-ExchangeOnline -Device -ShowBanner:$false -ErrorAction Stop }
+    try { $null = Connect-ExchangeOnline -Device -ShowBanner:$false -CommandName $script:ExchangeCmdlets -ErrorAction Stop }
     catch {
         $why = ("$_" -replace '\s+', ' ').Trim()
         $fix = if ($why -match 'AADSTS53003|AADSTS50105|blocked|Conditional Access') {
@@ -1176,7 +1193,7 @@ function Set-AdminUiApp([string]$HostName, [string[]]$Admins) {
     }
     # No assignment required: any user of the tenant can sign in. The function decides who has access:
     # the Monitor.Admin role, or the users and directory roles in Settings > Management UI access.
-    $sp = Set-ServicePrincipal $app.appId $false
+    $sp = Set-AppServicePrincipal $app.appId $false
 
     # Delegated User.Read for all users (sign-in only).
     $grants = @(if (Test-New $sp) { @() } else {
@@ -1383,7 +1400,12 @@ function Get-ResourceOrNull([string[]]$ShowArgs) {
 function Set-RoleAssignment([string]$PrincipalId, [string]$Role, [string]$Scope, [string]$Label) {
     if ($DryRun -and $PrincipalId -like '00000000*') { Write-Change "Give $Label the role $Role"; return }
     # Not --assignee: az looks the principal up in Graph, which fails while a new one replicates.
-    $existing = @(Invoke-Az role assignment list --scope $Scope --role $Role --query "[?principalId=='$PrincipalId'].id")
+    try { $existing = @(Invoke-Az role assignment list --scope $Scope --role $Role --query "[?principalId=='$PrincipalId'].id") }
+    catch {
+        # A dry run does not make the resources, so the scope (for example the action group) can be missing.
+        if ($DryRun -and "$_" -match 'ResourceNotFound|ResourceGroupNotFound') { Write-Change "Give $Label the role $Role"; return }
+        throw
+    }
     if ($existing.Count) { return }
     Invoke-AzChange -What "Give $Label the role $Role" -Retry role assignment create --assignee-object-id $PrincipalId `
         --assignee-principal-type ServicePrincipal --role $Role --scope $Scope | Out-Null
@@ -2585,8 +2607,9 @@ Options:
                              (a URL and a code). A first install asks. Type the word tenant or
                              mailbox, not an address.
   -ResponsePermissions <a>   ask (default), yes, or no: the permissions for revoke sessions,
-                             block sign-in, and turn off inbox rules. They stay off until you
-                             turn them on in the management UI.
+                             block sign-in, and turn off inbox rules. Management UI admins can
+                             then use these actions on the user page. The automatic response
+                             stays off until you turn it on in the management UI.
   -UiAdmins <upn>,<upn>      More management UI admins. You get the role automatically.
   -UiSessionHours <1-24>     How long a management UI sign-in lasts. Default: 8 hours. Later runs
                              keep the value.
