@@ -1477,6 +1477,48 @@ def detect_admin_roles(events: list[dict]) -> list[dict]:
 # App credentials
 # -----------------------------------------------------------------------------
 
+# One KeyDescription entry: "[KeyIdentifier=<id>,KeyType=<type>,KeyUsage=<usage>,DisplayName=<name>]".
+_KEY_ENTRY_RE = re.compile(r"\[KeyIdentifier=([^,\]]*),KeyType=([^,\]]*),KeyUsage=([^,\]]*),DisplayName=([^\]]*)\]")
+
+
+def _key_entries(value) -> Optional[set]:
+    """The keys a KeyDescription value lists, as (id, type, usage, name). None if the value is not a
+    JSON list of entries in the form "[KeyIdentifier=...,KeyType=...,KeyUsage=...,DisplayName=...]"."""
+    if value in (None, ""):
+        return set()
+    try:
+        items = json.loads(value) if isinstance(value, str) else value
+    except ValueError:
+        return None
+    if not isinstance(items, list):
+        return None
+    keys = set()
+    for item in items:
+        m = _KEY_ENTRY_RE.fullmatch(item.strip()) if isinstance(item, str) else None
+        if not m:
+            return None
+        keys.add(tuple(g.strip().lower() for g in m.groups()[:3]) + (m.group(4).strip(),))
+    return keys
+
+
+def _adds_token_signing_certificate(event: dict) -> bool:
+    """True if the keys that this record adds are one SAML token-signing certificate, and nothing else.
+
+    For SAML single sign-on, Entra adds a token-signing certificate to the service principal as two
+    keys with the certificate's name: the private key that signs (KeyUsage Sign, KeyType
+    X509CertAndPassword) and its public half (KeyUsage Verify, KeyType AsymmetricX509Cert). A value
+    that does not parse returns False.
+    """
+    old, new = _modified_properties(event).get("KeyDescription", ("", ""))
+    before, after = _key_entries(old), _key_entries(new)
+    if before is None or not after:
+        return False
+    added = after - before
+    signing = {name for _, kind, usage, name in added if (kind, usage) == ("x509certandpassword", "sign")}
+    public = {name for _, kind, usage, name in added if (kind, usage) == ("asymmetricx509cert", "verify")}
+    return len(added) == 2 and len(signing) == 1 and signing == public
+
+
 def _app_credential_finding(event: dict) -> Optional[dict]:
     operation = _operation(event)
     is_app = operation.startswith("Update application") and "Certificates and secrets" in operation
@@ -1485,9 +1527,16 @@ def _app_credential_finding(event: dict) -> Optional[dict]:
     target = _extract_target(event)
     app = target.get("app_name") or str(event.get("ObjectId") or "Unknown app")
     kind = "app registration" if is_app else "service principal"
+    try:
+        saml = not is_app and _adds_token_signing_certificate(event)
+    except Exception:   # the note must never drop the alert
+        saml = False
+    note = (" The keys are the pair that SAML single sign-on adds when it is set up or renewed (a token-signing "
+            "certificate). Ask the person who made the change if they set up or renewed single sign-on for this "
+            "app. Anyone who can change the app can add such a pair." if saml else "")
     return _finding("app_credential", "medium", _user(event),
                     f"A secret or certificate was added to the {kind} '{app}'. An app credential "
-                    f"gives access that does not need a user sign-in or MFA.", event)
+                    f"gives access that does not need a user sign-in or MFA.{note}", event)
 
 
 def detect_app_credentials(events: list[dict]) -> list[dict]:

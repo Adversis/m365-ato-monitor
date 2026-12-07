@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- When the keys that a record adds are only a SAML token-signing certificate (a Sign key and its public Verify half with the same name), the app credential alert adds a note: SAML single sign-on adds such a pair when it is set up or renewed, so ask the person who made the change. The rest of the alert, the severity, and the email do not change.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.
