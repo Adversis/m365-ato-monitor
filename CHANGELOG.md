@@ -4,6 +4,8 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+## 1.3.0 (2026-12-07)
+
 - A suspicious sign-in alert (the IP is flagged: VPN, proxy, hosting, or high risk) is high when the password was correct (a success, or stopped by MFA or Conditional Access) and the user did not use that network (/24 or /48) before. The email says why. The monitor needs 14 days of sign-in history for the user to tell. A sign-in from a clean IP still sends no alert, also from a new network. A sign-in that sent no email before sends none now.
 - A mute with no network does not hide these high sign-in alerts. A mute for one alert type, one user, and one network still hides them.
 - New setting **Send high sign-ins at once** (`LOGIN_DIGEST_HIGH_NOW`, off). In digest mode, a high sign-in then goes in its own email at once. Off: it waits for the digest, and the digest subject says HIGH.
