@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- Removing domains from the spam filter allow list (`Set-HostedContentFilterPolicy -AllowedSenderDomains @{Remove=...}`) no longer sends "Senders were allowed past the spam filter". The audit record writes each entry as `+entry` (added) or `-entry` (removed), and the check read every value as an addition. Added domains still alert. A change to `AllowedSenders` alerts as before, also a removal: an address can start with `-`, so a removal looks the same as an addition.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.

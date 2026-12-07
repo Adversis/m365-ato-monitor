@@ -301,6 +301,35 @@ class TestMailProtection:
                  "mail_protection_weakened", "medium")
         assert "evil.com" in f["description"]
 
+    def test_domains_removed_from_the_allow_list_are_ignored(self):
+        # The record of Set-HostedContentFilterPolicy -AllowedSenderDomains @{Remove=...}.
+        assert cd.detect_mail_protection_weakened([_cmdlet(
+            "Set-HostedContentFilterPolicy", Identity="Default",
+            AllowedSenderDomains="-fabrikam.com;-tailspintoys.com")]) == []
+
+    @pytest.mark.parametrize("domains,expected", [("-fabrikam.com;+evil.com", "evil.com"),
+                                                  ("-fabrikam.com, +evil.com", "evil.com"),
+                                                  ("evil.com", "evil.com")])
+    def test_only_added_domains_are_reported(self, domains, expected):
+        f = _one(cd.detect_mail_protection_weakened([_cmdlet("Set-HostedContentFilterPolicy", Identity="Default",
+                                                             AllowedSenderDomains=domains)]),
+                 "mail_protection_weakened", "medium")
+        assert f"filter: {expected} (policy" in f["description"]
+
+    @pytest.mark.parametrize("cmdlet,params,expected", [
+        # An address can start with "-": a removal looks the same as an addition, so every sender alerts.
+        ("Set-HostedContentFilterPolicy", {"AllowedSenders": "-ceo@evil.example"}, "-ceo@evil.example"),
+        ("Set-HostedContentFilterPolicy",
+         {"AllowedSenderDomains": "-fabrikam.com", "AllowedSenders": "-x@evil.example"}, "-x@evil.example"),
+        ("Set-HostedContentFilterPolicy", {"AllowedSenders": "+a@contoso.com;-ceo@evil.example"}, "-ceo@evil.example"),
+        # New-HostedContentFilterPolicy has no @{Add=...} or @{Remove=...}: no entry is a removal.
+        ("New-HostedContentFilterPolicy", {"AllowedSenderDomains": "-evil.example"}, "-evil.example"),
+    ])
+    def test_an_added_entry_is_never_read_as_a_removal(self, cmdlet, params, expected):
+        f = _one(cd.detect_mail_protection_weakened([_cmdlet(cmdlet, Identity="Default", **params)]),
+                 "mail_protection_weakened", "medium")
+        assert expected in f["description"]
+
     def test_new_policy_ignored(self):
         assert cd.detect_mail_protection_weakened([_cmdlet("New-AntiPhishPolicy", Name="Strict")]) == []
 

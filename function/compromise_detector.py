@@ -1172,6 +1172,16 @@ _PROTECTION_OBJECTS = {
 }
 
 
+def _added_domains(value: str) -> str:
+    """AllowedSenderDomains of Set-HostedContentFilterPolicy, without the removed entries.
+
+    @{Add=...} and @{Remove=...} write each entry with a sign: "+contoso.com" (added), "-fabrikam.com"
+    (removed). A DNS name cannot start with "-", so a "-" entry is always a removal. AllowedSenders
+    keeps every entry: an address can start with "-", so a removal looks the same as an addition.
+    """
+    return "; ".join(e.lstrip("+") for e in re.split(r"[;,\s]+", value) if e and not e.startswith("-"))
+
+
 def _protection_finding(event: dict) -> Optional[dict]:
     operation = _operation(event)
     verb, _, noun = operation.partition("-")
@@ -1195,6 +1205,8 @@ def _protection_finding(event: dict) -> Optional[dict]:
         severity = "high"
     elif noun == "HostedContentFilterPolicy" and verb in ("Set", "New"):
         allowed = [str(params.get(f) or "").strip() for f in ("AllowedSenderDomains", "AllowedSenders")]
+        if verb == "Set":
+            allowed[0] = _added_domains(allowed[0])
         allowed = [a for a in allowed if a and a.lower() not in ("$null", "{}", "[]")]
         if not allowed:
             return None
