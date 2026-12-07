@@ -4,6 +4,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- Webhook alerts carry the alert severity: the JSON format has a `severity` field. `WEBHOOK_MIN_SEVERITY` (Settings > Webhook > **Lowest severity sent to the webhook**) sends alerts below it by email, and also to the webhook if the email fails. The default, `low`, sends every alert to the webhook, as before.
 - `install.ps1` and `./install.ps1 -Verify` end with five readiness lines: infrastructure, authorization, monitor, detection self-test, and email. A line is `ready` only if a check showed it. A check that did not run is `not verified`. With `-Verify`, the exit code is 1 if a line failed. Before, it was always 0.
 - `./install.ps1 -Verify -SendTestEmail` sends one test email. After an install, the script offers one test email, not one for each alert type. `-SendTestAlerts` still sends one for each alert type.
 - `-Verify` reports a Graph `Mail.Send` grant on an installation that is set to the alert mailbox only.

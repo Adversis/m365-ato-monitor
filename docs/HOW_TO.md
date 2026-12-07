@@ -67,9 +67,10 @@ A muted alert is not lost. It is recorded on the user page (Management UI > User
 Management UI > Settings > **Webhook**:
 
 1. **Webhook URL**: an incoming webhook URL. Slack: Apps > Incoming Webhooks > Add to Slack. Choose a channel and copy the URL. Microsoft Teams: in the channel, select Workflows > "Post to a channel when a webhook request is received". Copy the URL. The URL is a secret: the monitor stores it like the proxycheck.io key and never shows it again.
-2. **Webhook message format**: Slack, Microsoft Teams (Workflows), or JSON for other services.
-3. **Send alerts by**: Email and webhook, or Webhook only. With Webhook only, an alert goes by email when the webhook fails.
-4. Save. Then send test alerts: Overview > Tools.
+2. **Webhook message format**: Slack, Microsoft Teams (Workflows), or JSON for other services. JSON has a `severity` field.
+3. **Lowest severity sent to the webhook**: Low sends every alert. With High only, medium and low alerts go by email, and also to the webhook if the email fails.
+4. **Send alerts by**: Email and webhook, or Webhook only. With Webhook only, an alert goes by email when the webhook fails or when it is below the lowest severity.
+5. Save. Then send test alerts: Overview > Tools.
 
 Only alerts go to the webhook. The weekly, monthly, and starting-state reports go by email. The monitor sends HTTPS only, does not follow redirects, and refuses a host that resolves to a private or internal address. The email list on the Overview page shows each webhook result.
 
