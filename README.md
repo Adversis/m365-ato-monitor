@@ -8,18 +8,35 @@
 ![Azure Functions Flex Consumption](https://img.shields.io/badge/Azure%20Functions-Flex%20Consumption-0078D4)
 ![No Entra ID P2 needed](https://img.shields.io/badge/Entra%20ID%20P2-not%20needed-success)
 
-M365 ATO Monitor detects signs of account takeover in Microsoft 365. It runs in your Azure subscription and needs no Entra ID P2 or Defender license.
+M365 ATO Monitor is a free, self-hosted security monitoring tool that detects signs of account takeover (ATO) and business email compromise (BEC) in Microsoft 365.
+
+It runs in your Azure subscription, monitors Microsoft 365 activity, and sends email alerts when it detects suspicious behavior. It can also take [automatic action](#automatic-response) to contain compromised accounts.
+
+- Designed for Microsoft 365 tenants, including Business Basic and Business Standard.
+- No Entra ID P1, P2, Defender, or Sentinel required.
+- Runs entirely in your Azure subscription.
+- Costs approximately $1.50 per month in Azure charges for tenants with fewer than 100 users. See [Cost](#cost).
+- Free and open source under the [MIT license](LICENSE).
 
 > [!IMPORTANT]
-> The monitor checks for new audit records every 2 minutes. Alerts and automatic responses start only after Microsoft publishes the record. Some records take hours to arrive.
+> The monitor checks for new audit records every two minutes. However, Microsoft can take several hours to publish some records. Alerts and automatic responses depend on when these records become available, so detection is not always in real time.
 
-[Install](#install) · [What it detects](#what-it-detects) · [Detection limits](#what-it-does-not-detect) · [Documentation](#documentation)
+[Installation](#installation) · [What it detects](#what-it-detects) · [Detection limits](#what-it-does-not-detect) · [Documentation](#documentation)
 
 ![Management UI overview](docs/images/management-ui.png)
 
 ## How it works
 
-An Azure Function reads the unified audit log with a managed identity. It checks IP reputation with proxycheck.io. Each alert email gives investigation steps and lists other alerts for the user from the last 24 hours. The findings journal keeps alerts for 90 days.
+The monitor runs as an Azure Function and uses a managed identity to read the Microsoft 365 unified audit log. It analyzes audit events for signs of account takeover and uses [proxycheck.io](https://proxycheck.io) to evaluate IP address reputation.
+
+When the monitor detects suspicious activity, it sends an email containing:
+
+- A description of the suspicious activity.
+- Relevant information about the affected account.
+- Recommended investigation steps.
+- Other alerts associated with the account in the past 24 hours.
+
+The monitor stores findings for 90 days. A web-based [management interface](#management-ui) allows you to review alerts, investigate users, configure settings, and check the health of your installation.
 
 ### Example alert
 
@@ -27,97 +44,98 @@ An Azure Function reads the unified audit log with a managed identity. It checks
 
 ## Requirements
 
-- A Microsoft 365 commercial tenant with [unified audit logging](docs/GETTING_STARTED.md#unified-audit-logging) on.
-- An Azure subscription in the same tenant and a region with Flex Consumption.
-- An alert mailbox in the tenant: a licensed mailbox or a shared mailbox (free). It is not the account that installs. See [Alert mailbox](#alert-mailbox).
-- A place to run the installer:
-  - [Azure Cloud Shell](https://shell.azure.com), in the browser. You install nothing on your computer.
-  - Or your computer, with PowerShell 7.2 or later and Azure CLI 2.60 or later. Windows PowerShell 5.1, which comes with Windows, is not sufficient. If the Azure CLI is missing or too old, the installer asks to install or upgrade it.
-- An account with the [required Azure and Entra roles](docs/GETTING_STARTED.md#roles-for-the-person-who-installs). This account installs. It needs no mailbox.
+Before installing, make sure you have:
 
-### Alert mailbox
+- A commercial Microsoft 365 tenant with [unified audit logging](docs/GETTING_STARTED.md#unified-audit-logging) enabled.
+- An [Azure subscription](docs/GETTING_STARTED.md#azure-subscription) in the same tenant.
+- An [Azure region](docs/GETTING_STARTED.md#azure-region) that supports Azure Functions Flex Consumption.
+- An administrator account with the [required Azure and Entra ID roles](docs/GETTING_STARTED.md#roles-for-the-person-who-installs).
+- A licensed or shared mailbox for receiving alerts. See [Choose an alert mailbox](#choose-an-alert-mailbox).
 
-Two accounts have a part in the install. They can be the same account, but often they are not.
+We recommend installing through [Azure Cloud Shell](#option-1-azure-cloud-shell-recommended). It includes the necessary tools and does not require you to install software on your computer.
 
-- **The account that installs.** Your admin account. It needs the roles. It needs no mailbox and no license.
-- **The alert mailbox** (`-AdminEmail`). The monitor sends every alert email as this mailbox, to this mailbox. It needs a mailbox. It needs no roles.
+If you prefer to install locally, you will need PowerShell 7.2 or later, Azure CLI 2.60 or later, and Git. See [Tools](docs/GETTING_STARTED.md#tools).
 
-An admin account often has no license, and then it has no mailbox. Do not use such an account as the alert mailbox. The installer checks the alert mailbox before it makes a change.
+### Choose an alert mailbox
 
-A shared mailbox for the security team is a good alert mailbox. It is free and needs no license. A group cannot be the alert mailbox. To make a shared mailbox:
+The monitor uses two account roles during installation and operation:
 
-1. Open the [Microsoft 365 admin center](https://admin.microsoft.com). Go to **Teams & groups** > **Shared mailboxes**. Select **Add a shared mailbox**.
-2. Enter a name, for example `Security Alerts`. The name gives the email address. To use another address, change it, for example to `security@contoso.com`. Select **Save changes**.
-3. Select **Add members to this mailbox**. If you cannot add members yet, wait some minutes. Add the people who read the alerts. The mailbox shows in their Outlook after they restart Outlook.
-4. Use the address as `-AdminEmail`.
+| Account | Purpose | Requirements |
+|---|---|---|
+| Installation account | Deploys and configures the monitor | Required administrative roles |
+| Alert mailbox | Sends and receives alert emails | A Microsoft 365 mailbox |
 
-Details: [Create a shared mailbox](https://learn.microsoft.com/microsoft-365/admin/email/create-a-shared-mailbox) (Microsoft).
+These can be the same account, but they do not need to be.
 
-## Install
+The installation account does not require a mailbox or a Microsoft 365 license. The alert mailbox does not require administrative permissions.
 
-### In Azure Cloud Shell
+The monitor sends alert emails from the alert mailbox to itself. We recommend using a dedicated shared mailbox, such as `security@contoso.com`, so multiple team members can access alerts without requiring an additional mailbox license.
 
-Azure Cloud Shell is a terminal in the browser. It has PowerShell 7, the Azure CLI, and Git, and it is signed in to Azure. You install nothing on your computer.
+To create a shared mailbox:
 
-1. Open [Azure Cloud Shell](https://shell.azure.com). Sign in with the account that installs.
-2. Select **PowerShell**.
-3. The first time, Cloud Shell shows **Getting started**. Select **No storage account required** and your subscription. Do not select **Use an existing private virtual network**. Then select **Apply**.
-4. Paste these commands:
+1. Open the [Microsoft 365 admin center](https://admin.microsoft.com).
+2. Go to **Teams & groups > Shared mailboxes**.
+3. Select **Add a shared mailbox**.
+4. Enter a name and email address, then save your changes.
+5. Add the team members who should receive and review alerts.
 
-   ```powershell
-   git clone https://github.com/Adversis/m365-ato-monitor.git
-   cd m365-ato-monitor
-   ./install.ps1
-   ```
+Use this mailbox address when the installer asks for an alert email address.
 
-5. Answer the questions. To use the default in the brackets, press Enter.
-6. Check the preflight lines and the plan. Then answer **Continue?**.
+Distribution groups and accounts without mailboxes cannot be used as the alert mailbox. The installer validates the mailbox before making changes.
 
-Cloud Shell ends a session after 20 minutes with no input, and it keeps no files. If the session ends during the install, do the steps again. The installer checks what exists and continues. See [Install from Azure Cloud Shell](docs/GETTING_STARTED.md#install-from-azure-cloud-shell).
+For more detail, including the PowerShell commands, see [Create a shared mailbox](docs/GETTING_STARTED.md#create-a-shared-mailbox).
 
-To install a release, use the lines at the top of the [release page](https://github.com/Adversis/m365-ato-monitor/releases/latest). They also compare the SHA-256 of the download.
+## Installation
 
-### On your computer
+### Option 1: Azure Cloud Shell (recommended)
+
+Azure Cloud Shell provides a browser-based terminal with PowerShell, Azure CLI, and Git already installed.
+
+1. Open [Azure Cloud Shell](https://shell.azure.com) and sign in with your administrator account.
+2. Select **PowerShell** as your shell environment.
+3. If prompted to configure Cloud Shell, select **No storage account required** and choose your Azure subscription. Leave the private virtual network option disabled. Then select **Apply**.
+4. Run the following commands:
+
+```powershell
+git clone https://github.com/Adversis/m365-ato-monitor.git
+cd m365-ato-monitor
+./install.ps1
+```
+
+Follow the installation prompts. Press Enter to accept a default value shown in brackets.
+
+The installer checks your environment and displays a deployment plan. Review the plan before continuing.
+
+Cloud Shell sessions expire after 20 minutes of inactivity. If your session expires during installation, repeat the steps above. The installer checks for existing resources and continues the installation. See [Install from Azure Cloud Shell](docs/GETTING_STARTED.md#install-from-azure-cloud-shell).
+
+To install a specific release instead of the latest source code, follow the instructions on the [release page](https://github.com/Adversis/m365-ato-monitor/releases/latest). Those instructions also verify the SHA-256 hash of the download.
+
+### Option 2: Install locally
 
 > [!CAUTION]
 > After an install from your computer, sign out of the Azure CLI. The installer asks at the end. The Azure CLI keeps your sign-in token in a file on the computer. Software that reads the file can act as your account. For a Global Administrator, that is control of the tenant. Azure Cloud Shell keeps no token on your computer.
 
-1. Install PowerShell 7. On Windows:
+Install PowerShell 7. On Windows, you can use:
 
-   ```powershell
-   winget install --id Microsoft.PowerShell --source winget
-   ```
+```powershell
+winget install --id Microsoft.PowerShell --source winget
+```
 
-   Then open a new **PowerShell 7** window (`pwsh`). PowerShell 7 does not replace Windows PowerShell 5.1, and the installer does not run in Windows PowerShell 5.1. For macOS, Linux, and an upgrade of an older PowerShell 7, see [Tools](docs/GETTING_STARTED.md#tools).
+Open a new PowerShell 7 terminal (`pwsh`). For macOS and Linux, see [Tools](docs/GETTING_STARTED.md#tools).
 
-2. In PowerShell 7, run the following commands. Replace the example mailbox and region with your own values.
+The installer does not support Windows PowerShell 5.1, which is included with Windows.
 
-   ```powershell
-   git clone https://github.com/Adversis/m365-ato-monitor.git
-   cd m365-ato-monitor
-   ./install.ps1 -AdminEmail security@contoso.com -Location eastus
-   ```
+Run the following commands, replacing the example email address and Azure region with your own values:
 
-   If the Azure CLI is missing, the installer asks to install it (winget on Windows, Homebrew on macOS). If it is older than 2.60, the installer asks to upgrade it.
+```powershell
+git clone https://github.com/Adversis/m365-ato-monitor.git
+cd m365-ato-monitor
+./install.ps1 -AdminEmail security@contoso.com -Location eastus
+```
 
-   To install with the defaults and no questions, use `./install.ps1 -AdminEmail security@contoso.com -Yes`. With `-Yes`, the installer does not wait for you to check the plan. It gives the app `Mail.Send` for every mailbox and the response permissions. Read [Quick install](docs/GETTING_STARTED.md#quick-install) before you use it.
+If the Azure CLI is missing or older than 2.60, the installer asks to install or upgrade it.
 
-### What the installer asks and checks
-
-The installer asks for the Azure region and the alert mailbox. It does not ask for a value that you give as a parameter.
-
-On a first install, the installer asks how the monitor can send email:
-
-| Choice | Result |
-|---|---|
-| 1 (the default) | As any mailbox in the tenant (Graph `Mail.Send`). Fastest. Higher risk: the app can send as any user |
-| 2 | As the alert mailbox only. Tightly scoped. It adds one sign-in to Exchange Online, which needs Exchange Administrator or Global Administrator |
-
-On a first install, the installer also checks your Azure and Entra ID roles before it makes a change (the preflight). If a line shows `failed`, the installer asks whether to continue.
-
-Check the tenant, mailbox, and permissions in the plan before you continue. At **Continue?**, Enter continues.
-
-The install ends with a summary: the management UI address, how the monitor sends email, the response actions, the automatic response, and the proxycheck.io key. Use `-DryRun` to preview the changes. Follow [Getting Started](docs/GETTING_STARTED.md) for each step and for troubleshooting.
+For each installer question, the `-Yes` option, and troubleshooting, see [Getting Started](docs/GETTING_STARTED.md).
 
 ### Install in another tenant
 
