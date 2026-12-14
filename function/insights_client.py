@@ -25,12 +25,16 @@ _QUERY_URL = "https://api.applicationinsights.io/v1/apps/{app_id}/query"
 #   - "Country anomaly:"           -> new-country sign-ins
 #   - "audit_log_monitor run completed" -> completed runs (weekly report)
 #   - "Coverage gap:"              -> content that was not fully processed
-#   - severity Error or higher     -> errors
+#   - severity Error or higher     -> errors, except the host's "Exception encountered
+#     while listening to EventStream". The host logs it each time Azure stops an
+#     instance, about 10 times a day (scripts/errors.ps1 also leaves it out).
 # host.json excludes traces from sampling. The sums still weight by itemCount,
 # so the counts stay correct if sampling is enabled again.
 _STATS_KQL = """
 traces
 | where timestamp > ago({days}d)
+| extend host_stop = tostring(customDimensions.Category) == "Microsoft.Azure.WebJobs.Script.Grpc.FunctionRpcService"
+    and message == "Exception encountered while listening to EventStream"
 | extend ip = extract("IP=([^,]+)", 1, message)
 | extend ev = tolong(extract("Login check: ([0-9]+) events", 1, message))
 | summarize
@@ -41,7 +45,7 @@ traces
     country      = sumif(itemCount, message startswith "Country anomaly:"),
     runs         = sumif(itemCount, message startswith "audit_log_monitor run completed"),
     gaps         = sumif(itemCount, message startswith "Coverage gap"),
-    errors       = sumif(itemCount, severityLevel >= 3)
+    errors       = sumif(itemCount, severityLevel >= 3 and not(host_stop))
 """.strip()
 _MONTHLY_KQL = _STATS_KQL.format(days=30)
 

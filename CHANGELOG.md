@@ -4,6 +4,8 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- The weekly and monthly reports and the "errors" alert (`alert-<name>-errors`, 5 or more errors in 1 hour) no longer count "Exception encountered while listening to EventStream". The Functions host logs this message each time Azure stops an instance, about 10 times a day. Before, each weekly report showed about 80 errors in a healthy week. `scripts/errors.ps1` already left the message out. The alert changes after `./install.ps1 -Update`.
+
 ## 1.3.0 (2026-12-07)
 
 - A suspicious sign-in alert (the IP is flagged: VPN, proxy, hosting, or high risk) is high when the password was correct (a success, or stopped by MFA or Conditional Access) and the user did not use that network (/24 or /48) before. The email says why. The monitor needs 14 days of sign-in history for the user to tell. A sign-in from a clean IP still sends no alert, also from a new network. A sign-in that sent no email before sends none now.
