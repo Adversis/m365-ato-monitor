@@ -132,12 +132,16 @@ A "Coverage gap" row gives an interval that was not fully processed. Search the 
 
 ## Errors
 
-You can also run `./scripts/errors.ps1` (`-Hours 72`, `-Warnings`, `-Full`, `-Tenant contoso.com`) from a terminal with your Azure CLI sign-in (read only). The script counts the errors by message, then lists the newest. It hides "Exception encountered while listening to EventStream". The Functions host logs this message when Azure stops an instance. `-All` shows it. `-Kql '<query>'` runs any query on this page.
+You can also run `./scripts/errors.ps1` (`-Hours 72`, `-Warnings`, `-Full`, `-Tenant contoso.com`) from a terminal with your Azure CLI sign-in (read only). The script counts the errors by message, then lists the newest. `-Kql '<query>'` runs any query on this page.
+
+The query, the script, the weekly and monthly reports, and the "errors" alert leave out "Exception encountered while listening to EventStream". The Functions host logs this message each time Azure stops an instance, about 10 times a day. `./scripts/errors.ps1 -All` shows it.
 
 ```kql
 traces
 | where timestamp > ago(24h)
 | where severityLevel >= 3
+| where not(tostring(customDimensions.Category) == "Microsoft.Azure.WebJobs.Script.Grpc.FunctionRpcService"
+    and message == "Exception encountered while listening to EventStream")
 | project timestamp, message, severityLevel
 | order by timestamp desc
 ```
