@@ -4,6 +4,8 @@ The changes in each release. Versions follow `function/version.py`. The release 
 
 ## Unreleased
 
+- An alert below **Lowest severity sent to the webhook** no longer goes to the webhook when the email fails and the app setting `ALERT_DELIVERY` has a value other than `email`, `both`, or `webhook`. Only `both` and `webhook` send to the webhook. Any other value means email only, as before 1.3.0. The log shows a warning for such a value.
+
 ## 1.3.0 (2026-12-07)
 
 - A suspicious sign-in alert (the IP is flagged: VPN, proxy, hosting, or high risk) is high when the password was correct (a success, or stopped by MFA or Conditional Access) and the user did not use that network (/24 or /48) before. The email says why. The monitor needs 14 days of sign-in history for the user to tell. A sign-in from a clean IP still sends no alert, also from a new network. A sign-in that sent no email before sends none now.

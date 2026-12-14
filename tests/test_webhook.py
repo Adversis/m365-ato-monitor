@@ -278,6 +278,21 @@ class TestSeverity:
         ok, http, _, _ = _deliver("[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c", "high", "email", email_ok=False)
         assert not ok and http.post.call_count == 0
 
+    @pytest.mark.parametrize("delivery", ["webhok", "slack", "none"])
+    @pytest.mark.parametrize("subject", ["[M365 Alert] MEDIUM: Suspicious sign-in - a@b.c",
+                                         "[M365 Alert] HIGH: Suspicious sign-in - a@b.c"])
+    def test_an_unknown_delivery_mode_never_posts_to_the_webhook(self, delivery, subject):
+        """The app setting ALERT_DELIVERY is not checked. Only both and webhook send to the webhook.
+        Any other value is email only, also when the email fails and the alert is below the minimum."""
+        ok, http, email, journal = _deliver(subject, "high", delivery)
+        assert ok and http.post.call_count == 0 and email.call_count == 1 and journal == ["sent"]
+        outbox = MagicMock()
+        ok, http, email, journal = _deliver(subject, "high", delivery, email_ok=False, outbox=outbox)
+        assert ok and http.post.call_count == 0 and email.call_count == 1
+        assert outbox.upsert_entity.call_count == 1 and journal == ["queued"]
+        ok, http, _, journal = _deliver(subject, "high", delivery, email_ok=False)
+        assert not ok and http.post.call_count == 0 and journal == ["failed"]
+
     def test_the_minimum_does_not_apply_to_a_notice_with_no_severity(self):
         """A settings change: it must still reach the webhook, so a change cannot hide itself."""
         ok, http, email, _ = _deliver("[M365 Alert] Settings changed by a@b.c", "high", "webhook", always_email=True)
