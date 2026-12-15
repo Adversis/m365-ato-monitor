@@ -1765,7 +1765,10 @@ function Set-HealthAlerts([string]$Email, [string]$Loc) {
            Query = "traces`n| where message startswith `"audit_log_monitor run completed`"`n| summarize runs = count()" },
         @{ Name = $n.AlertErrors; Severity = 2; Operator = 'GreaterThanOrEqual'; Threshold = 5; Column = 'errors'
            Description = '5 or more errors in 1 hour. Run the Errors query in docs/APP_INSIGHTS_QUERIES.md.'
-           Query = "traces`n| where severityLevel >= 3`n| summarize errors = count()" }
+           # Not the host's message when Azure stops an instance (about 10 a day; scripts/errors.ps1 hides it too).
+           Query = "traces`n| where severityLevel >= 3`n| where not(tostring(customDimensions.Category) == " +
+                   "`"Microsoft.Azure.WebJobs.Script.Grpc.FunctionRpcService`" and " +
+                   "message == `"Exception encountered while listening to EventStream`")`n| summarize errors = count()" }
     )
     foreach ($r in $rules) {
         $null = Set-ArmResource "https://management.azure.com$rg/providers/Microsoft.Insights/scheduledQueryRules/$($r.Name)" '2021-08-01' @{
