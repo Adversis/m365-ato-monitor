@@ -35,6 +35,8 @@ MANAGED_IDENTITY_CLIENT_ID = os.environ.get("MANAGED_IDENTITY_CLIENT_ID", "")
 PROXYCHECK_API_KEY = os.environ.get("PROXYCHECK_API_KEY", "") or ""
 # Alerts to a webhook (webhook.py): email (default), both, or webhook. WEBHOOK_URL is a secret.
 ALERT_DELIVERY = os.environ.get("ALERT_DELIVERY", "email").strip().lower() or "email"
+if ALERT_DELIVERY not in ("email", "both", "webhook"):
+    logging.warning("Invalid ALERT_DELIVERY=%r; alerts go by email only", ALERT_DELIVERY)
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
 WEBHOOK_FORMAT = os.environ.get("WEBHOOK_FORMAT", "slack").strip().lower() or "slack"
 # Alerts below this severity go by email. "low": every alert goes to the webhook.

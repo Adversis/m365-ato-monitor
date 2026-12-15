@@ -5,6 +5,7 @@ The changes in each release. Versions follow `function/version.py`. The release 
 ## Unreleased
 
 - The weekly and monthly reports and the "errors" alert (`alert-<name>-errors`, 5 or more errors in 1 hour) no longer count "Exception encountered while listening to EventStream". The Functions host logs this message each time Azure stops an instance, about 10 times a day. Before, each weekly report showed about 80 errors in a healthy week. `scripts/errors.ps1` already left the message out. The alert changes after `./install.ps1 -Update`.
+- An alert below **Lowest severity sent to the webhook** no longer goes to the webhook when the email fails and the app setting `ALERT_DELIVERY` has a value other than `email`, `both`, or `webhook`. Only `both` and `webhook` send to the webhook. Any other value means email only, as before 1.3.0. The log shows a warning for such a value.
 
 ## 1.3.0 (2026-12-07)
 

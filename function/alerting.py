@@ -1535,10 +1535,15 @@ def _deliver(subject: str, body_html: str, outbox, summary: str = "", link: str 
 
     An alert below WEBHOOK_MIN_SEVERITY goes by email. If the email fails, the alert also goes to the
     webhook, and the email is still queued.
+
+    Only "both" and "webhook" send to the webhook. Any other ALERT_DELIVERY (an app setting is not
+    checked) is email only, with no webhook fallback.
     """
     severity = subject_severity(subject)
     subject = labeled(subject)
     mode = config.ALERT_DELIVERY if subject.startswith(ALERT_TAG) and config.WEBHOOK_URL else "email"
+    if mode not in ("both", "webhook"):
+        mode = "email"
     below_minimum = mode != "email" and bool(severity) and not webhook.meets_minimum(severity)
     if below_minimum:
         mode = "email"
