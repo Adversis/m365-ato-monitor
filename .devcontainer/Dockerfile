@@ -12,7 +12,7 @@
 # To update a pinned tool, change its ARG (and the PowerShell checksums), then
 # run make docker-check. Dependabot updates the base image digest.
 
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # PowerShell: https://github.com/PowerShell/PowerShell/releases (SHA-256 of the linux tar.gz files)
 ARG PWSH_VERSION=7.6.9
